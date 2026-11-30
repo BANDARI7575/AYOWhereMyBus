@@ -85,9 +85,18 @@ records the expected reviewer. Keep audit evidence protected. Shared-token
 actions identify the configured shared name, so use named tokens for individual
 attribution.
 
+Public report listings and reliability views use the earlier of the stored
+expiry and 24 hours after submission. At that timestamp the report is no longer
+public or eligible for votes or flags. Nearby counts use the same rule. The
+public cutoff does not change stored expiry, access to operator review
+records, or the maintenance schedule. Report IDs are positive decimal integers
+through SQLite's signed 64-bit maximum. The moderation `after` cursor accepts
+the same range plus zero. Invalid authenticated requests for IDs or cursors
+receive HTTP 400, as do invalid IDs sent to the public vote and flag routes.
+
 ## 6. Backups, retention and recovery
 
-Online encrypted backup: `python scripts/ops/community_storage.py --backup /protected/NEW.sqlite.enc --encrypt-backup`. Refuses overwrites; uses SQLite backup rather than copying active WAL files. Backup encryption has a reviewed 64 MiB local profile; monitor growth and redesign before exceeding it. Copy encrypted files off-host under a separate account policy; keep keys separately escrowed. Schedule `python scripts/ops/maintenance.py --backup-dir /protected/backups --apply-approved-retention` only after approval. It backs up first, then removes reports seven days past expiry, orphaned votes/flags, old audit/rate/watch state; audit retention is 30 days. Backup pruning only matches the tool's old encrypted filenames, respects configured days and keeps newest two. `--purge-expired` without `--apply` is a dry run. No actual rider records were purged in local QA.
+Online encrypted backup: `python scripts/ops/community_storage.py --backup /protected/NEW.sqlite.enc --encrypt-backup`. Refuses overwrites; uses SQLite backup rather than copying active WAL files. Backup encryption has a reviewed 64 MiB local profile; monitor growth and redesign before exceeding it. Copy encrypted files off-host under a separate account policy; keep keys separately escrowed. Schedule `python scripts/ops/maintenance.py --backup-dir /protected/backups --apply-approved-retention` only after approval. It backs up first, then removes reports more than seven days past their **stored** expiry, orphaned votes/flags, old audit/rate/watch state; audit retention is 30 days. A legacy record with a later stored expiry can remain in private storage beyond its public cutoff. Backup pruning only matches the tool's old encrypted filenames, respects configured days and keeps newest two. `--purge-expired` without `--apply` is a dry run. No actual rider records were purged in local QA.
 
 Use the provided systemd maintenance service/timer as a host-specific template; verify its user, environment file and paths. Alert on failure and backup age. Test `python scripts/ops/restore_backup.py --help`, then restore the encrypted backup to a NEW private destination using the escrowed key. Authentication and SQLite integrity must pass; never overwrite active state. Test recovery after a process restart, not just file creation. Document recovery time, acceptable loss window, off-host retention and deletion requests. Legal/provider and hosting policy approval remains human work.
 
@@ -154,15 +163,29 @@ Review hosting, ingress, application and error logs for precise coordinates,
 address queries and provider credentials using synthetic markers. Verify the
 deployed community retention schedule separately from the public expiry test.
 
-### Deferred test cleanup
+### SQLite cleanup and production verification
 
-For Step 1F or 1G, explicitly close the temporary SQLite connection created
-by `ModeratorStartupTests.test_production_launcher_validates_and_redacts_configuration`
-in `tests/backend/test_moderator_auth.py`. Python allocation tracing in both
-full unittest discovery and the isolated test identified this fixture as the
-source of the unclosed-connection warning. The SQLite transaction context
-commits or rolls back without closing its connection. The warning is from
-test cleanup. It remains visible until the fixture is corrected.
+The moderator startup fixture and the Geoapify budget fixture now explicitly
+close their SQLite connections after the transaction context exits. Full
+unittest discovery with resource warnings enabled no longer reproduces the
+fixture warning.
+
+**Step 1G follow-up.** The unchanged community database opener can fail
+before returning its context-managed connection. In a temporary store with an
+incompatible schema, the failure after `BEGIN IMMEDIATE` left an open
+connection and a write lock until garbage collection. A second writer with a
+zero-second timeout was blocked before collection and succeeded after it.
+In a healthy temporary store, 100 context-managed writes left no residual lock
+or resource warning even with automatic collection disabled. This is a
+conditional runtime reliability risk on setup failures. Review explicit
+rollback and close on setup errors in Step 1G and verify startup against the
+reviewed schema and permissions before production.
+
+On the selected host, verify the retention scheduler and backup policy using
+an isolated store containing a legacy report with a later stored expiry.
+Confirm the report disappears publicly at the effective cutoff and the
+retention dry run uses the stored expiry. Verify final ingress host rejection
+and TLS on the approved production origin.
 
 ## Repository paths and local device testing
 

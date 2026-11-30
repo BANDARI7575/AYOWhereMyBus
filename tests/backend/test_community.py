@@ -11,12 +11,72 @@ from unittest.mock import patch
 
 from tests.backend.test_release import ApiTests
 from backend import release_api
-from backend.services.community_service import CATEGORIES, NEARBY_BODY_LIMIT, NEARBY_STOP_LIMIT, clean_comment
+from backend.services.community_service import CATEGORIES, NEARBY_BODY_LIMIT, NEARBY_STOP_LIMIT, SQLITE_INTEGER_MAX, clean_comment
 
 
 class CommunityTests(ApiTests):
     def post(self, data, address='192.0.2.1'):
         return self.client.post('/api/winter/reports', json=data, environ_overrides={'REMOTE_ADDR': address})
+
+    def test_effective_expiry_is_shared_by_public_readers_and_interactions(self):
+        now = int(time.time())
+        with release_api.db() as c:
+            c.executemany("INSERT INTO reports VALUES (?, '1', ?, 'approved', ?, ?, 'other')", [
+                (1, 'Legacy fixture', now - 86400, now + 300),
+                (2, 'Earlier expiry fixture', now - 100, now),
+            ])
+        for instant, expected in ((now - 1, {1, 2}), (now, set())):
+            with self.subTest(instant=instant), patch('backend.release_api.time.time', return_value=instant), \
+                 patch('backend.services.feature_service.alert_snapshot', return_value={}), \
+                 patch('backend.app.live_vehicles', return_value={'buses': []}):
+                global_rows = self.client.get('/api/winter/reports').json['reports']
+                nearby = self.client.post('/api/winter/reports/nearby', json={'stop_ids': ['1']}).json
+                reliability = self.client.post('/api/agent/tools', json={'name': 'get_reliability_status'}).json
+                for rows in (global_rows, nearby['reports'], reliability['community_reports']):
+                    self.assertEqual({(r['id'], r['expires']) for r in rows}, {(i, now) for i in expected})
+                self.assertEqual(nearby['count'], len(expected))
+                for report_id in (1, 2):
+                    for action, payload in (('vote', {'value': 1}), ('flag', {'reason': 'other'})):
+                        response = self.client.post(f'/api/winter/reports/{report_id}/{action}', json=payload)
+                        self.assertEqual(response.status_code, 200 if expected else 404)
+        with release_api.db() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM reports').fetchone()[0], 2)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM votes').fetchone()[0], 2)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM report_flags').fetchone()[0], 2)
+        self.assertEqual(self.post({'stop_id': '1', 'text': 'Legacy fixture'}).status_code, 202)
+
+    def test_report_ids_and_moderation_cursors_are_sqlite_safe(self):
+        now = int(time.time())
+        with release_api.db() as c:
+            c.execute("INSERT INTO reports VALUES (?, '1', 'Boundary fixture', 'pending', ?, ?, 'other')",
+                      (SQLITE_INTEGER_MAX, now, now + 60))
+        auth = {'Authorization': 'Bearer test'}
+        with patch.dict('os.environ', {'MODERATOR_TOKEN': 'test'}):
+            queue = '/api/moderation/queue'
+            for after in ('0', str(SQLITE_INTEGER_MAX - 1)):
+                self.assertEqual(self.client.get(queue, query_string={'after': after}, headers=auth).json['reports'][0]['id'],
+                                 SQLITE_INTEGER_MAX)
+            self.assertEqual(self.client.get(queue, query_string={'after': str(SQLITE_INTEGER_MAX)}, headers=auth).json['reports'], [])
+            for i, bad in enumerate(('-1', '+1', '1.0', '1e2', '１', str(SQLITE_INTEGER_MAX + 1), '9' * 4500)):
+                self.assertEqual(self.client.get(queue, query_string={'after': bad}, headers=auth).status_code, 400)
+                for url, payload in (
+                    (f'/api/moderation/reports/{bad}', {'state': 'approved'}),
+                    (f'/api/winter/reports/{bad}/vote', {'value': 1}),
+                    (f'/api/winter/reports/{bad}/flag', {'reason': 'other'}),
+                ):
+                    response = self.client.post(url, json=payload, headers=auth,
+                                                environ_overrides={'REMOTE_ADDR': f'192.0.2.{i + 10}'})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json, {'message': 'Invalid report ID'})
+            self.assertEqual(self.client.get(queue + '?after=0&after=1', headers=auth).status_code, 400)
+            self.assertEqual(self.client.get(queue + '?after=', headers=auth).status_code, 400)
+            self.assertEqual(self.client.post('/api/winter/reports/0/vote', json={'value': 1}).status_code, 400)
+            updated = self.client.post(f'/api/moderation/reports/{SQLITE_INTEGER_MAX}', json={'state': 'approved'}, headers=auth)
+            self.assertEqual(updated.json, {'updated': 1})
+            audit = self.client.get('/api/moderation/audit', headers=auth).json['actions']
+            self.assertEqual((audit[0]['report_id'], audit[0]['actor']), (SQLITE_INTEGER_MAX, 'operator'))
+        self.assertEqual(self.client.post(f'/api/winter/reports/{SQLITE_INTEGER_MAX}/vote', json={'value': 1}).status_code, 200)
+        self.assertEqual(self.client.post(f'/api/winter/reports/{SQLITE_INTEGER_MAX}/flag', json={'reason': 'other'}).status_code, 200)
 
     def test_scoped_count_exceeds_global_limit_and_respects_public_expiry(self):
         now = int(time.time())

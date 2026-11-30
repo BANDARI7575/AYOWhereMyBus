@@ -12,7 +12,10 @@ import copy
 from pathlib import Path
 from backend.paths import PROJECT_ROOT
 from backend.services.alert_service import snapshot as alert_snapshot
-from backend.services.community_service import CATEGORIES, NEARBY_BODY_LIMIT, nearby_stop_ids
+from backend.services.community_service import (
+    CATEGORIES, EFFECTIVE_REPORT_EXPIRY_SQL, NEARBY_BODY_LIMIT, PUBLIC_REPORT_ACTIVE_SQL,
+    REPORT_LIFETIME_SECONDS, nearby_stop_ids, report_integer,
+)
 from backend.services.moderation_service import install_admin, load_moderator_credentials, moderation_configured, moderator_identity
 from flask import request, jsonify
 from backend.services.transit_engine import ClosingConnection, JOURNEY_FRESHNESS_SECONDS, JOURNEY_HORIZON_SECONDS, Schedule, TZ
@@ -28,11 +31,11 @@ _journey_cache_lock=threading.Lock()
 _db_lock=threading.Lock()
 _db_initialized=set()
 # Drive the lookup from the selected stops, even if most stored reports are approved.
-NEARBY_REPORTS_QUERY = """
-    SELECT r.id, r.stop_id, r.category, r.text, r.created, MIN(r.expires, r.created + 86400) AS expires
-    FROM json_each(?) AS selected
+NEARBY_REPORTS_QUERY = f"""
+    SELECT r.id, r.stop_id, r.category, r.text, r.created, {EFFECTIVE_REPORT_EXPIRY_SQL} AS expires
+    FROM json_each(:stop_ids) AS selected
     CROSS JOIN reports AS r INDEXED BY reports_approved_stop_expiry
-    WHERE r.stop_id = selected.value AND r.state = 'approved' AND r.expires > ? AND r.created > ? AND r.created <= ?
+    WHERE r.stop_id = selected.value AND r.state = 'approved' AND {PUBLIC_REPORT_ACTIVE_SQL}
     ORDER BY r.created DESC, r.id DESC
 """
 
@@ -284,7 +287,7 @@ def install(app):
     def reports():
         now = int(time.time())
         with db() as c:
-            rows=c.execute("SELECT r.id,r.stop_id,r.category,r.text,r.created,MIN(r.expires,r.created+86400) AS expires,COALESCE(SUM(v.value),0) AS votes FROM reports r LEFT JOIN votes v ON r.id=v.report_id WHERE r.state='approved' AND r.expires>? AND r.created>? GROUP BY r.id ORDER BY r.created DESC LIMIT 100",(now,now-86400)).fetchall()
+            rows=c.execute(f"SELECT r.id,r.stop_id,r.category,r.text,r.created,{EFFECTIVE_REPORT_EXPIRY_SQL} AS expires,COALESCE(SUM(v.value),0) AS votes FROM reports r LEFT JOIN votes v ON r.id=v.report_id WHERE r.state='approved' AND {PUBLIC_REPORT_ACTIVE_SQL} GROUP BY r.id ORDER BY r.created DESC LIMIT 100",{"now":now}).fetchall()
         return jsonify(reports=[{**dict(r),'category_labels':CATEGORIES.get(r['category'],CATEGORIES['other'])} for r in rows],source='Anonymous community reports; unverified')
     @app.post('/api/winter/reports/nearby')
     def nearby_reports():
@@ -293,7 +296,7 @@ def install(app):
         rows = []
         if ids:
             with db() as c:
-                rows = c.execute(NEARBY_REPORTS_QUERY, (json.dumps(ids), now, now - 86400, now)).fetchall()
+                rows = c.execute(NEARBY_REPORTS_QUERY, {"stop_ids": json.dumps(ids), "now": now}).fetchall()
         reports = [{**dict(row), 'category_labels': CATEGORIES.get(row['category'], CATEGORIES['other'])} for row in rows]
         return jsonify(reports=reports, count=len(reports), retrieved_at=now)
     @app.post('/api/winter/reports')
@@ -307,26 +310,29 @@ def install(app):
         with db() as c:
             # Serialize duplicate lookup and insertion across concurrent requests.
             c.execute('BEGIN IMMEDIATE')
-            rows=c.execute('SELECT text FROM reports WHERE stop_id=? AND category=? AND expires>?',(stop,category,now)).fetchall()
+            rows=c.execute(f"SELECT text FROM reports AS r WHERE stop_id=:stop AND category=:category AND {PUBLIC_REPORT_ACTIVE_SQL}", {"stop":stop,"category":category,"now":now}).fetchall()
             import unicodedata
             duplicate=any(' '.join(unicodedata.normalize('NFKC',r['text'] or '').split()).casefold()==text.casefold() for r in rows)
             if duplicate:return jsonify(message='This observation was already submitted. Please do not repeat it.'),409
-            cur=c.execute('INSERT INTO reports(stop_id,category,text,created,expires) VALUES(?,?,?,?,?)',(stop,category,text,now,now+86400))
-        return jsonify(id=cur.lastrowid,stop_id=stop,category=category,state='pending',created=now,expires=now+86400,message='Queued for moderation; expires in 24 hours'),202
-    @app.post('/api/winter/reports/<int:report_id>/vote')
+            cur=c.execute('INSERT INTO reports(stop_id,category,text,created,expires) VALUES(?,?,?,?,?)',(stop,category,text,now,now+REPORT_LIFETIME_SECONDS))
+        return jsonify(id=cur.lastrowid,stop_id=stop,category=category,state='pending',created=now,expires=now+REPORT_LIFETIME_SECONDS,message='Queued for moderation; expires in 24 hours'),202
+    @app.post('/api/winter/reports/<report_id>/vote')
     def vote(report_id):
+        report_id=report_integer(report_id)
         data=request.get_json(silent=True) or {}; value=data.get('value')
         if type(value)!=int or value not in [-1,1]: raise ValueError('Vote must be -1 or 1')
         voter=request.cookies.get('ayo_voter','')
         if len(voter)!=64: voter=secrets.token_hex(32)
         with db() as c:
-            if not c.execute("SELECT 1 FROM reports WHERE id=? AND state='approved' AND expires>?",(report_id,time.time())).fetchone(): return jsonify(message='Report unavailable'),404
+            c.execute('BEGIN IMMEDIATE')
+            if not c.execute(f"SELECT 1 FROM reports AS r WHERE id=:id AND state='approved' AND {PUBLIC_REPORT_ACTIVE_SQL}", {"id":report_id,"now":time.time()}).fetchone(): return jsonify(message='Report unavailable'),404
             c.execute('INSERT INTO votes VALUES(?,?,?) ON CONFLICT(report_id,voter) DO UPDATE SET value=excluded.value',(report_id,hashlib.sha256(voter.encode()).hexdigest(),value))
         response=jsonify(status='ok'); response.set_cookie('ayo_voter',voter,max_age=2592000,httponly=True,samesite='Strict',secure=request.is_secure); return response
-    @app.post('/api/moderation/reports/<int:report_id>')
+    @app.post('/api/moderation/reports/<report_id>')
     def moderate(report_id):
         actor=moderator_identity()
         if actor is None: return jsonify(message='Unauthorized'),401
+        report_id=report_integer(report_id)
         data=request.get_json(silent=True) or {}
         state=data.get('state')
         reason=data.get('reason','reviewed')

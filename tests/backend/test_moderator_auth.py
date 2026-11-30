@@ -1,4 +1,5 @@
 """Moderator startup and request contracts with isolated credentials and stores."""
+from contextlib import closing
 import base64
 import json
 import os
@@ -50,7 +51,7 @@ class ModeratorStartupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             index = root / 'schedule.sqlite'
-            with sqlite3.connect(index) as connection:
+            with closing(sqlite3.connect(index)) as connection, connection:
                 for table in ('transfers', 'frequencies', 'stops', 'trips', 'stop_times'):
                     connection.execute(f'CREATE TABLE {table} (id INTEGER)')
             key = ec.generate_private_key(ec.SECP256R1())

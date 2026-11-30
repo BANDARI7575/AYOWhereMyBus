@@ -77,6 +77,16 @@ On the configured Mac, AirDrop `~/.ayo-staging/AYO-iPhone-WiFi.mobileconfig` to 
 
 The macOS user LaunchAgent `local.ayo.staging-wifi` starts automatically at login. It listens on the configured Wi-Fi IPv4 address and admits connections from the configured subnet, excluding the gateway. It forwards TLS to Docker’s loopback port 18444. Caddy terminates TLS with a matching Bonjour hostname certificate, applies the staging security policy, and blocks readiness and moderation endpoints on the Wi-Fi hostname. The LAN listener has no IPv6 binding. The Mac’s original localhost entry point is still available.
 
+The proxy responds with HTTP 421 when a request arrives with an unsupported
+Host over HTTP or an established TLS connection. Unsupported TLS names may
+fail the handshake. The IP and `localhost` HTTPS listeners retain the local CA,
+and the Wi-Fi site still blocks operator routes. To check this without sending
+rider data, set `AYO_STAGING_CA_FILE` to the public staging CA certificate and
+`AYO_WIFI_HOST` to the configured Wi-Fi hostname, then run
+`node tests/frontend/staging-hosts.cjs`. The script defaults to loopback ports
+8080, 8443 and 18444. Override them with `AYO_STAGING_HTTP_PORT`,
+`AYO_STAGING_HTTPS_PORT` and `AYO_STAGING_WIFI_PORT` for an isolated project.
+
 Keep the Mac on the configured trusted network. If the Wi-Fi address, subnet, or gateway changes, update the LaunchAgent’s arguments and reload it for the new network. If the Bonjour hostname changes, update `AYO_WIFI_HOST` in the external Compose env file and recreate the project once using that env file. Docker Desktop Start uses the saved configuration for daily use. The phone uses its own origin for browser settings and saved data.
 
 ## Geoapify walking directions

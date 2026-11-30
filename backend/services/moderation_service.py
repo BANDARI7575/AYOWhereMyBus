@@ -6,6 +6,7 @@ import os
 import re
 import time
 from flask import current_app, jsonify, request
+from backend.services.community_service import PUBLIC_REPORT_ACTIVE_SQL, report_integer
 
 REASONS={'spam','personal_info','unsafe','incorrect','other'}
 PLACEHOLDERS = {
@@ -82,8 +83,9 @@ def install_admin(app,db,privacy_key):
         if not actor:return jsonify(message='Unauthorized'),401
         state=request.args.get('state','pending')
         if state not in {'pending','held','approved','rejected','flagged'}:raise ValueError('Invalid review state')
-        try: after=int(request.args.get('after','0'))
-        except ValueError: raise ValueError('Invalid cursor')
+        cursors = request.args.getlist('after')
+        if len(cursors) > 1: raise ValueError('Invalid cursor')
+        after = report_integer(cursors[0] if cursors else '0', cursor=True)
         with db() as c:
             predicate="EXISTS(SELECT 1 FROM report_flags f WHERE f.report_id=r.id)" if state=='flagged' else 'r.state=?'
             params=[after]+([] if state=='flagged' else [state])
@@ -104,14 +106,16 @@ def install_admin(app,db,privacy_key):
         if not moderator_identity():return jsonify(message='Unauthorized'),401
         with db() as c: rows=c.execute('SELECT report_id,state,at,actor,reason FROM moderation_audit ORDER BY at DESC,rowid DESC LIMIT 100').fetchall()
         return jsonify(actions=[dict(r) for r in rows])
-    @app.post('/api/winter/reports/<int:report_id>/flag')
+    @app.post('/api/winter/reports/<report_id>/flag')
     def flag(report_id):
+        report_id=report_integer(report_id)
         reason=(request.get_json(silent=True) or {}).get('reason')
         if not isinstance(reason,str) or reason not in REASONS:raise ValueError('Choose a valid abuse reason')
         # Per-peer deduplication prevents clearing cookies from multiplying flags.
         identity=hmac.new(privacy_key,(str(int(time.time()//86400))+':'+(request.remote_addr or '')).encode(),hashlib.sha256).hexdigest()
         with db() as c:
-            if not c.execute("SELECT 1 FROM reports WHERE id=? AND state='approved' AND expires>?",(report_id,time.time())).fetchone():return jsonify(message='Report unavailable'),404
+            c.execute('BEGIN IMMEDIATE')
+            if not c.execute(f"SELECT 1 FROM reports AS r WHERE id=:id AND state='approved' AND {PUBLIC_REPORT_ACTIVE_SQL}", {"id":report_id,"now":time.time()}).fetchone():return jsonify(message='Report unavailable'),404
             c.execute('INSERT INTO report_flags VALUES(?,?,?,?) ON CONFLICT(report_id,identity) DO UPDATE SET reason=excluded.reason',(report_id,identity,reason,int(time.time())))
             count=c.execute('SELECT COUNT(*) FROM report_flags WHERE report_id=?',(report_id,)).fetchone()[0]
             if count>=3:

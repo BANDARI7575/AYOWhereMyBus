@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -90,7 +91,7 @@ def test_shared_budget_and_walking_contract(caplog):
 
 
 def test_legacy_walking_budget_migrates_and_utc_rollover():
-    with sqlite3.connect(':memory:') as c, patch.object(geoapify_budget,'DAILY_REQUEST_LIMIT',2):
+    with closing(sqlite3.connect(':memory:')) as c, c, patch.object(geoapify_budget,'DAILY_REQUEST_LIMIT',2):
         c.execute('CREATE TABLE walking_budget(day INTEGER PRIMARY KEY,count INTEGER NOT NULL)')
         c.execute('INSERT INTO walking_budget VALUES (100,2)')
         assert not geoapify_budget.reserve(c,day=100)

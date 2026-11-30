@@ -12,6 +12,24 @@ CATEGORIES = {
 
 NEARBY_STOP_LIMIT = 4096
 NEARBY_BODY_LIMIT = 32 * 1024
+REPORT_LIFETIME_SECONDS = 24 * 60 * 60
+EFFECTIVE_REPORT_EXPIRY_SQL = f'MIN(r.expires, r.created + {REPORT_LIFETIME_SECONDS})'
+# Keep the expiry predicate indexable for nearby and duplicate lookups.
+PUBLIC_REPORT_ACTIVE_SQL = (
+    f'r.expires > :now AND r.created > :now - {REPORT_LIFETIME_SECONDS} AND r.created <= :now'
+)
+SQLITE_INTEGER_MAX = (1 << 63) - 1
+
+
+def report_integer(value, *, cursor=False):
+    """Accept decimal report IDs and cursors without overflowing SQLite bindings."""
+    if isinstance(value, str) and re.fullmatch(r'[0-9]+', value):
+        digits = value.lstrip('0') or '0'
+        if len(digits) <= 19:
+            number = int(digits)
+            if (0 if cursor else 1) <= number <= SQLITE_INTEGER_MAX:
+                return number
+    raise ValueError('Invalid cursor' if cursor else 'Invalid report ID')
 
 
 def nearby_stop_ids(data):

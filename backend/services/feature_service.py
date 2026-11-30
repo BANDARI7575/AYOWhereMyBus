@@ -11,6 +11,7 @@ from aiohttp import ClientError
 from flask import jsonify,request
 from google.transit import gtfs_realtime_pb2 as pb
 from google.protobuf.message import DecodeError
+from backend.services.community_service import EFFECTIVE_REPORT_EXPIRY_SQL, PUBLIC_REPORT_ACTIVE_SQL
 from backend.services.transit_engine import TZ, service_epoch, seconds
 from backend.services.alert_service import snapshot as alert_snapshot, filter_route
 from backend.services.stops_service import distance_km
@@ -146,7 +147,7 @@ def install_features(app,get_schedule,realtime,db,journey_slots=None):
         if route:
             with schedule.connect() as c:served={r[0] for r in c.execute('SELECT DISTINCT st.stop_id FROM stop_times st JOIN trips t USING(trip_id) WHERE UPPER(t.route_id)=UPPER(?)',(route,))}
             alerts=filter_route(alerts,route)
-        with db() as c:reports=[dict(r) for r in c.execute("SELECT id,stop_id,text,expires FROM reports WHERE state='approved' AND expires>? ORDER BY created DESC LIMIT 100",(time.time(),))]
+        with db() as c:reports=[dict(r) for r in c.execute(f"SELECT id,stop_id,text,{EFFECTIVE_REPORT_EXPIRY_SQL} AS expires FROM reports AS r WHERE state='approved' AND {PUBLIC_REPORT_ACTIVE_SQL} ORDER BY created DESC LIMIT 100", {"now":time.time()})]
         if route:reports=[r for r in reports if r['stop_id'] in served]
         return {'vehicles':data,'official_alerts':alerts,'community_reports':reports,'community_status':'Anonymous unverified community observations','historical_analytics_available':False,'retrieved_at':int(time.time())}
     @app.get('/api/trips/<trip_id>/vehicle')
