@@ -10,6 +10,7 @@ import time
 import threading
 import copy
 from pathlib import Path
+from contextlib import suppress
 from backend.paths import PROJECT_ROOT
 from backend.services.alert_service import snapshot as alert_snapshot
 from backend.services.community_service import (
@@ -41,14 +42,16 @@ NEARBY_REPORTS_QUERY = f"""
 
 def db():
     Path(DB).parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-    c=sqlite3.connect(DB,timeout=10,factory=ClosingConnection); c.row_factory=sqlite3.Row
-    os.chmod(DB, 0o600)
-    with _db_lock:
-        inode=Path(DB).stat().st_ino
-        if (DB,inode) not in _db_initialized:
-            c.execute('PRAGMA journal_mode=WAL')
-            c.execute('BEGIN IMMEDIATE')
-            schema="""CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY,stop_id TEXT,text TEXT,state TEXT DEFAULT 'pending',created INTEGER,expires INTEGER);
+    c=sqlite3.connect(DB,timeout=10,factory=ClosingConnection)
+    try:
+        c.row_factory=sqlite3.Row
+        os.chmod(DB, 0o600)
+        with _db_lock:
+            inode=Path(DB).stat().st_ino
+            if (DB,inode) not in _db_initialized:
+                c.execute('PRAGMA journal_mode=WAL')
+                c.execute('BEGIN IMMEDIATE')
+                schema="""CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY,stop_id TEXT,text TEXT,state TEXT DEFAULT 'pending',created INTEGER,expires INTEGER);
             CREATE TABLE IF NOT EXISTS votes(report_id INTEGER,voter TEXT,value INTEGER,PRIMARY KEY(report_id,voter));
             CREATE TABLE IF NOT EXISTS limits(identity TEXT,bucket INTEGER,kind TEXT,count INTEGER,PRIMARY KEY(identity,bucket,kind));
             CREATE TABLE IF NOT EXISTS moderation_audit(report_id INTEGER,state TEXT,at INTEGER);
@@ -58,18 +61,25 @@ def db():
             CREATE TABLE IF NOT EXISTS worker_status(name TEXT PRIMARY KEY,heartbeat INTEGER);
             CREATE INDEX IF NOT EXISTS reports_review ON reports(state,id);
             CREATE INDEX IF NOT EXISTS reports_expiry ON reports(expires);"""
-            for statement in schema.split(';'):
-                if statement.strip():c.execute(statement)
-            report_columns={r[1] for r in c.execute('PRAGMA table_info(reports)')}
-            if 'category' not in report_columns:
-                c.execute("ALTER TABLE reports ADD COLUMN category TEXT NOT NULL DEFAULT 'other'")
-            c.execute('CREATE INDEX IF NOT EXISTS reports_stop_category_expiry ON reports(stop_id,category,expires)')
-            c.execute("CREATE INDEX IF NOT EXISTS reports_approved_stop_expiry ON reports(stop_id,expires) WHERE state='approved'")
-            fields={r[1] for r in c.execute('PRAGMA table_info(moderation_audit)')}
-            for name in ['actor','reason']:
-                if name not in fields:c.execute('ALTER TABLE moderation_audit ADD COLUMN '+name+" TEXT DEFAULT ''")
-            c.commit();_db_initialized.add((DB,inode))
-    c.execute('PRAGMA foreign_keys=ON')
+                for statement in schema.split(';'):
+                    if statement.strip():c.execute(statement)
+                report_columns={r[1] for r in c.execute('PRAGMA table_info(reports)')}
+                if 'category' not in report_columns:
+                    c.execute("ALTER TABLE reports ADD COLUMN category TEXT NOT NULL DEFAULT 'other'")
+                c.execute('CREATE INDEX IF NOT EXISTS reports_stop_category_expiry ON reports(stop_id,category,expires)')
+                c.execute("CREATE INDEX IF NOT EXISTS reports_approved_stop_expiry ON reports(stop_id,expires) WHERE state='approved'")
+                fields={r[1] for r in c.execute('PRAGMA table_info(moderation_audit)')}
+                for name in ['actor','reason']:
+                    if name not in fields:c.execute('ALTER TABLE moderation_audit ADD COLUMN '+name+" TEXT DEFAULT ''")
+                c.commit();_db_initialized.add((DB,inode))
+        c.execute('PRAGMA foreign_keys=ON')
+    except BaseException:
+        # Before return, the caller's connection context cannot clean up.
+        with suppress(Exception):
+            c.rollback()
+        with suppress(Exception):
+            c.close()
+        raise
     return c
 
 def install(app):

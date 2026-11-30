@@ -1,4 +1,129 @@
-# Release-readiness review — November 22, 2026
+# Release readiness
+
+## Step 1G security audit — November 30, 2026
+
+Reviewed baseline: `41ceb83664395300dd5ac587817df9fb923ba5cc` on
+`chore/restructure`, plus the local SQLite initialization cleanup below.
+The historical November 22 review follows this section.
+
+### Decisions
+
+| Scope | Decision |
+| --- | --- |
+| A. Local security remediation | The SQLite cleanup and locally testable controls passed the checks below. Residual findings are recorded for review. |
+| B. Database backup and recovery preparation | Ready for operator review and separate approval to start the next milestone. |
+| C. Public production launch | **Blocked.** Hosting and authenticated ingress, native artifact verification, backup/recovery, monitoring and High-severity risk disposition are still required. |
+
+### November 30 finding reconciliation
+
+The ten rows retain the original audit severities. Remediation references
+below were verified as ancestors of the reviewed candidate.
+
+| # | Original severity | Original finding | Status and evidence |
+| --- | --- | --- | --- |
+| 1 | CRITICAL | Intended release had no committed, CI-verified artifact. | **Resolved for the Step 1A baseline.** The Trip Planner changes were committed and verified in CI at `748c6e747f9b3f5e74cad4ab781f2005ce4a3552`. This candidate requires its own exact-SHA CI check. |
+| 2 | HIGH | Staging images contained OS packages with available security fixes. | **Resolved for the targeted packages.** Step 1B pinned the fixes at `70510fe6b7228b41af03749eda063910de9b5951`. Fresh candidate scans still show 15 unique High CVEs, tracked separately for launch disposition. |
+| 3 | HIGH | Production proxy chain was unverified. | **Open.** Step 1C at `44eeef35d4b679ff3683e08f412e895a183ac881` verified forwarded-header handling for local direct ingress. The actual public proxy chain and origin isolation remain unverified. |
+| 4 | HIGH | Production Compose had weaker proxy isolation and different relay wiring than staging. | **Mitigated locally.** Step 1C at `44eeef35d4b679ff3683e08f412e895a183ac881` hardened the containers, isolated Gunicorn and required direct provider configuration. Verify the effective topology and provider egress on the selected host. |
+| 5 | HIGH | Named moderator credentials could pass startup without a usable moderator. | **Resolved locally.** Step 1D at `baf288430a55eb51c26451806cc4afb1020b08c6` unified startup and request checks, including conflicting modes and placeholders. The Step 1D starting tree already rejected the empty map. Both supported modes and audit attribution passed tests. |
+| 6 | HIGH | Trip Planner could disclose precise origins without matching advance privacy disclosure. | **Resolved locally.** Step 1E at `54af723c026d84aba45cd3b193e768794a16ff4c` added bilingual advance disclosure for GPS and address coordinates. Chrome and WebKit verified the disclosure and activation flows. Native device handoff remains a launch check. |
+| 7 | MEDIUM | The 24-hour report cap was inconsistent across public readers. | **Resolved locally.** Step 1F at `41ceb83664395300dd5ac587817df9fb923ba5cc` applied the effective cutoff to public readers and report interactions. Physical database deletion follows separate retention and maintenance rules. |
+| 8 | MEDIUM | Resource limits left a shared SQLite database bottleneck. | **Open.** Scoped indexed report reads and bounded inputs reduce request work. Step 1G releases an initialization lock on failure. Normal writes, including rate-limit accounting, still share SQLite's single writer. Candidate-host load testing remains required. |
+| 9 | MEDIUM | Some integer inputs lacked range validation before SQLite binding. | **Resolved locally.** Step 1F at `41ceb83664395300dd5ac587817df9fb923ba5cc` bounds IDs and cursors before binding and tests controlled HTTP 400 responses. |
+| 10 | LOW | Unmatched staging hostnames returned an empty HTTP 200 at Caddy. | **Resolved in staging.** Step 1F at `41ceb83664395300dd5ac587817df9fb923ba5cc` returns 421 for unmatched hosts. Trusted local HTTPS verified the fallback and approved host access. Production host rejection remains a separate gate. |
+
+### New or carried-forward findings
+
+- **RESOLVED locally — SQLite initialization failure cleanup.** Step 1F
+  reproduced a retained write lock after a failed schema setup. The local
+  Step 1G patch rolls back and closes before re-raising the original error.
+  Five successive incompatible-schema attempts with automatic garbage
+  collection disabled released the lock and left the original table and row
+  intact. A permission error before the transaction also closed the connection.
+  Healthy WAL, foreign keys, success commits and exception rollback passed.
+- **OPEN — database exception text in protected logs (Medium local assessment).**
+  A synthetic SQLite failure produced a generic 503 and no CORS grant. The
+  server logging call still receives the exception object and formats its
+  details. Restrict log access and review type-only database error logging and
+  synthetic marker tests before public launch.
+- **DEFERRED TO PRODUCTION VERIFICATION — production unmatched Host response
+  (Low local assessment).** The direct Gunicorn request is unpublished and
+  Flask rejects the unknown Host. The current production proxy returned an
+  empty 200 for an unknown Host over otherwise valid TLS. Verify explicit
+  rejection at the selected real ingress and re-check origin reachability.
+- **OPEN — local hostname in operator documentation (Low local assessment).**
+  Existing local staging instructions contain a workstation hostname.
+  Treat it as operational metadata and review redaction before publishing
+  repository documentation outside the operator audience.
+
+### Repository, secret and application checks
+
+Gitleaks 8.30.1 was downloaded from the official release and verified against
+the published SHA-256 checksum. Its full-history diff search scanned 74
+reachable commits with patch content, and scans of the tracked working-tree
+copy and the existing ignored source ZIP found zero signatures. The reachable
+history path review found only an environment example among dotenv, database,
+and key-file candidates. The current tracked tree and ZIP inventory contained
+no database or private-key paths. Trivy reported no secret matches in the four
+candidate images. Candidate Compose used synthetic credentials, and existing
+volumes and operator secrets were left untouched. These scanners cover known
+signatures and inspected artifacts. They cannot prove the absence of secrets,
+private data, or undiscovered files outside those inputs.
+
+The backend suite covers bound queries, report input validation, cross-origin
+writes, body and request budgets, moderator and audit authorization, error
+redaction, fixed provider endpoints, HTTPS/no redirects and push destination
+validation. Browser regressions cover bilingual text, safe report rendering,
+location consent and rounding, storage, and offline cache boundaries.
+Production-profile HTTPS checks exercised redirect and security headers,
+spoofed forwarding, direct socket isolation, provider startup refusal and
+readiness. Provider clients are bounded, and direct MCTS uses approved HTTPS
+endpoints. Host egress controls and the real ingress still require verification.
+
+### Executed checks
+
+| Check | Result |
+| --- | --- |
+| Full pytest | 181 passed, 153 subtests passed |
+| Full unittest with ResourceWarning enabled | 174 passed on macOS and 174 passed in each rebuilt Linux image, ARM64 and emulated AMD64. No resource warning reported. |
+| Frontend units | 44 passed |
+| Browser regression | 26 suites passed on the isolated loopback fixture. These include the Chrome and WebKit live MCTS journey and workspace suites and the Chromium-only deterministic journey fixture. The browser suites used local HTTP. Separate staging and production HTTPS checks used their respective local CA roots. |
+| Local production-profile hardening | UID 10001 and zero capabilities on app and worker, read-only roots, no-new-privileges, bounded scratch mounts and protected persistence. Only Caddy published loopback ports. Caddy's only effective capability was NET_BIND_SERVICE and its admin port was closed. |
+| Startup, shutdown and integrity | All three services stopped cleanly and returned healthy after restart. Worker loss produced readiness 503. Both SQLite stores passed quick_check. Fixture data, volume identities and CA fingerprint survived. |
+| Verified HTTPS and providers | Staging hostname, Wi-Fi restrictions and production TLS/security checks passed. Production accepted fresh official MCTS vehicle, trip and alert data, and the official GTFS journey succeeded. One consented Geoapify walking request used a public landmark and the authorized routing-only credential. Open-Meteo returned a live reading for approximate public coordinates. |
+| Image and dependency checks | All four pinned builds and artifact scans passed. The Caddyfile validated in both images. See [candidate scan and advisory disposition](DEPLOYMENT.md#step-1g-candidate-scan). |
+
+Local staging validation reported existing forwarded-header and formatting
+warnings. Live production address geocoding and native device flows are
+covered by the launch gates below.
+
+### Launch gates
+
+Public launch remains blocked until the following checks are completed and their
+results recorded. No issue found in Step 1G blocks separately approved local
+backup and recovery preparation.
+
+- Record a disposition for each remaining Debian and Caddy vulnerability. Build
+  and rescan the exact native deployable images with current advisory data.
+  [Container scan and risk register](DEPLOYMENT.md#step-1g-candidate-scan)
+- Verify production unknown-host rejection over the selected ingress.
+- Verify trusted proxy sources and forwarded headers, firewall rules, and public
+  origin isolation on the selected hosting topology.
+- Review sensitive exception logging and verify that application and hosting logs
+  redact sensitive inputs and restrict access.
+- Load-test the candidate host with concurrent readers and writers. Measure
+  SQLite contention, latency, 429/503 responses and service readiness.
+- Verify native-host startup, worker readiness, restart and persistence.
+- Verify encrypted backups and restore into separate storage, then check the
+  restored data and application behavior.
+- Configure and test monitoring and operational alerting.
+- Verify community moderation and execution of scheduled retention and cleanup.
+- Verify privacy disclosures, installed service-worker upgrades, native Maps
+  handoff and Web Push on physical devices.
+- Verify consented live address geocoding in production.
+- Verify production DNS, public TLS issuance and certificate renewal.
+
+## Historical release-readiness review — November 22, 2026
 
 Assessment of the existing `chore/restructure` branch at committed baseline
 `ee7efbc036c04b479d1bb1601ecf3e5ce642ec42`, with the local changes described below.

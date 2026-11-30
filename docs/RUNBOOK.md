@@ -170,16 +170,14 @@ close their SQLite connections after the transaction context exits. Full
 unittest discovery with resource warnings enabled no longer reproduces the
 fixture warning.
 
-**Step 1G follow-up.** The unchanged community database opener can fail
-before returning its context-managed connection. In a temporary store with an
-incompatible schema, the failure after `BEGIN IMMEDIATE` left an open
-connection and a write lock until garbage collection. A second writer with a
-zero-second timeout was blocked before collection and succeeded after it.
-In a healthy temporary store, 100 context-managed writes left no residual lock
-or resource warning even with automatic collection disabled. This is a
-conditional runtime reliability risk on setup failures. Review explicit
-rollback and close on setup errors in Step 1G and verify startup against the
-reviewed schema and permissions before production.
+**Step 1G verification.** The community database opener now rolls back and
+closes its connection on failure before returning it to the caller. A
+temporary incompatible schema reproduced the former failure and was used for
+five regression attempts with automatic garbage collection disabled. The test
+verified immediate access by a separate writer and preserved the original
+table and row. A separate pre-transaction error preserved the original
+exception and confirmed the connection was closed. Review the candidate
+checks and remaining gates in [Release readiness](RELEASE_READINESS.md).
 
 On the selected host, verify the retention scheduler and backup policy using
 an isolated store containing a legacy report with a later stored expiry.

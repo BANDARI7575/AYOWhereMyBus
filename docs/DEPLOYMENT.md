@@ -286,6 +286,54 @@ leave native production behavior, reachability and risk acceptance open.
 working directory, environment and storage restrictions stay unchanged. Installing
 or restarting system services requires operator action.
 
+### Step 1G candidate scan
+
+Trivy 0.76.2 scanned saved archives of four locally rebuilt candidates with
+the vulnerability and secret scanners, OS and library package coverage, and
+comprehensive detection. The freshly downloaded DB was published at
+`2026-11-30T18:59:40.775340427Z`, matching the Step 1B advisory snapshot.
+The same package–advisory totals appeared on both architectures. Zero secret
+signatures appeared in the image reports. There were no scan suppressions.
+[Trivy coverage and detection](https://trivy.dev/docs/latest/guide/scanner/vulnerability/)
+
+| Image | Platform manifest SHA-256 | Critical / High / Medium / Low / Unknown |
+| --- | --- | --- |
+| App ARM64 | `42f45d2fcca956ae70ea7ebdaf5d6cbfcc1f64c4847467986eafa177929e36b0` | 0 / 53 / 84 / 82 / 13 |
+| App AMD64 | `01b482dc50d6835a18d5011afbe4adcdc36e78042163a7a67f9f51d150c8d7a7` | 0 / 53 / 84 / 82 / 13 |
+| Caddy ARM64 | `af6746472027a2b351c530dd77305a4ff5084218c1fb63d67b7cc0884476eed4` | 0 / 2 / 7 / 0 / 1 |
+| Caddy AMD64 | `238218b1dd40eadc52a0ff59d66bc4eda0ff32ccb33013f1aeea4ed932b02137` | 0 / 2 / 7 / 0 / 1 |
+
+The application match records include 226 Debian OS entries and six Python
+entries for bundled pip. The Caddy matches are all Go binary findings. The
+normalized version, advisory and severity records matched the existing
+[sanitized Step 1B evidence](container-scan-2026-11-30.tsv) for the updated
+artifacts. The application archives include the SQLite fix and were built
+before the audit documentation was entered. The digests identify local scan
+artifacts. Build and scan the exact deployable images again for the eventual
+host. Development `npm audit` returned zero advisories and `pip check` found no
+broken dependencies. These checks do not establish code-path reachability.
+
+#### Open High findings and release disposition
+
+Trivy reported no fixed Debian 13 versions for the 13 High CVEs below.
+Versions in other releases are references for evaluating a supported
+backport or a future base update. Keep the reviewed distro packages until
+that change is approved. The two Caddy High matches require an upstream
+rebuild or a reviewed alternative release. Do not publish with an
+undispositioned High finding.
+
+| High CVE | Installed component and available fix | Applicability, mitigation and recommended action | Launch disposition |
+| --- | --- | --- | --- |
+| [CVE-2026-119373](https://security-tracker.debian.org/tracker/CVE-2026-119373), [CVE-2026-119374](https://security-tracker.debian.org/tracker/CVE-2026-119374), [CVE-2026-119379](https://security-tracker.debian.org/tracker/CVE-2026-119379) | `libsqlite3-0 3.46.1-7+deb13u2`. Upstream 3.54.0 contains the fixes. | Candidate SQLite enables FTS5 and session support. The first two affect FTS5 operations; the third affects session changesets. Both candidate databases contain ordinary tables. Application code review found no FTS or changeset processing in rider paths. Keep databases, restore inputs and GTFS imports trusted and private. Evaluate a supported backport and verify production schema and restore provenance. | Conditional on trusted storage/imports and owner disposition. |
+| [CVE-2026-107494](https://security-tracker.debian.org/tracker/CVE-2026-107494), [CVE-2026-124709](https://security-tracker.debian.org/tracker/CVE-2026-124709) | `libssl3t64`, `openssl` and `openssl-provider-legacy` at `3.5.9-1~deb13u1`. Upstream lists 3.5.10 with fixes scheduled after this review. | Both affect OpenSSL QUIC paths. The app uses OpenSSL 3.5.9 for outbound TLS over TCP, and inbound HTTP/3 is in Caddy's separate Go implementation. No OpenSSL QUIC path is configured. Retain transport separation and verify the supported point release or backport when available. [Upstream version list](https://www.openssl-library.org/news/vulnerabilities-3.5/index.html) | Conditional on preserving transport separation and owner disposition. |
+| [CVE-2025-69720](https://security-tracker.debian.org/tracker/CVE-2025-69720) | ncurses packages at `6.5+20250216-2`. Upstream fix in 6.5-20251213. | The affected path is the `infocmp` command. The app entrypoint and request paths reviewed do not invoke it. Keep untrusted terminal files out of the container and update through the supported base. | No independent blocker in the reviewed profile. Recheck if terminal tooling is added. |
+| [CVE-2026-16742](https://security-tracker.debian.org/tracker/CVE-2026-16742) | `libsystemd0` and `libudev1` at `257.13-1~deb13u1`. Debian 262.2-1 is listed fixed in later suites. | The vulnerable service is systemd-homed, absent from the app candidate. Preserve the current entrypoint and omission of host device mounts. Track a supported backport. | No independent blocker for the tested image. |
+| [CVE-2026-54369](https://security-tracker.debian.org/tracker/CVE-2026-54369) | `libacl1 2.3.2-2+b1`. Fixed source package `2.4.0-1` is listed in later Debian suites. | The issue needs a privileged pathname-based ACL caller. The app runs as UID 10001 without capabilities. No rider-driven ACL operation was identified. Restrict mounts and reassess if privileged host tooling is introduced. | No independent blocker under the verified app privileges. |
+| [CVE-2026-76642](https://security-tracker.debian.org/tracker/CVE-2026-76642), [CVE-2026-78408](https://security-tracker.debian.org/tracker/CVE-2026-78408), [CVE-2026-78409](https://security-tracker.debian.org/tracker/CVE-2026-78409), [CVE-2026-78410](https://security-tracker.debian.org/tracker/CVE-2026-78410) | util-linux package family at `2.41.5-0+deb13u1` with epochs on some binaries. Debian `2.42.4-1` is fixed in later suites. Exact binary names and versions are in the TSV. | The advisories involve privileged mount or namespace operations. The app drops all capabilities, uses a read-only root and enables no-new-privileges. None of the app entrypoints executes those administrative tools. Verify native container confinement and update the base when supported. | No independent blocker for the tested unprivileged container. |
+| [CVE-2026-9538](https://security-tracker.debian.org/tracker/CVE-2026-9538) | `perl-base 5.40.1-6+deb13u1`. Upstream Archive::Tar 3.10 fixes the affected module. Debian `5.44.0-3` is listed fixed in later suites. | Source-package match. The candidate Perl could not import Archive::Tar, and the app does not use Perl to unpack rider input. Preserve that boundary and track the distro update. | No independent blocker under the tested image. |
+| [CVE-2026-78661](https://pkg.go.dev/vuln/GO-2026-6860) | Caddy Go `golang.org/x/net v0.60.0`. Fixed upstream in `v0.62.0`. | Affects HTML parsing. Adapted production config exposes reverse proxy, encoding and request-size handling and no template/HTML parsing handler. Reachability through compiled transitive code remains unproven. Prefer a supported patched Caddy build and verify production modules. | Hold for patched Caddy or reviewed reachability disposition. |
+| [CVE-2026-116587](https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q) | Caddy Go `go-jose/v3 v3.0.5`. No patched v3 listed. Fixed v4 is `v4.1.6`. | Affects RSA JWK parsing. No public JWK handler is configured, and the admin API is disabled. Certificate issuer interactions and compiled transitive paths still need review for the actual host. Prefer an upstream Caddy build that upgrades or removes the affected module. | Hold for patched Caddy or reviewed reachability disposition. |
+
 ### Moderator authentication preflight
 
 Set either a nonempty `MODERATOR_TOKENS` JSON object with distinct named
