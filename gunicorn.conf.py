@@ -6,6 +6,7 @@ worker_class='gthread'
 threads=4
 timeout=30
 graceful_timeout=30
+worker_tmp_dir='/tmp'
 keepalive=5
 max_requests=1000
 max_requests_jitter=100

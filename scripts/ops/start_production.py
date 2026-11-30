@@ -6,6 +6,8 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
 os.chdir(ROOT)
 os.environ['AYO_ENV']='production'
+from backend.provider_config import validate_provider_configuration
+validate_provider_configuration()
 from backend.app import app
 from backend.release_api import schedule,db
 with schedule.connect() as c:

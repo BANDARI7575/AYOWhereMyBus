@@ -98,7 +98,7 @@ settings and placeholder secrets, so do not blindly source it for development.
 | `GTFS_DIR` | Repository-root `data/google_transit/`; override for an approved source directory. |
 | `SCHEDULE_DB` | Repository-root `instance/schedule.sqlite`; prepared matching index. |
 | `COMMUNITY_DB` | Repository-root `instance/community.sqlite`; private persistent state. |
-| `TRIP_UPDATES_URL`, `ALERTS_URL` | Official GTFS-Realtime sources; override only with reviewed sources. |
+| `VEHICLES_URL`, `TRIP_UPDATES_URL`, `ALERTS_URL` | Optional official GTFS-Realtime URLs. Production accepts only the official defaults. |
 | `AYO_ENV` | Production enables strict startup/security requirements. |
 | `ALLOWED_HOSTS`, `PROXY_HOPS`, `PORT`, `BIND_HOST` | Host and trusted-ingress configuration. |
 | Moderator, privacy, push and backup settings | See the complete operator configuration in [the runbook](docs/RUNBOOK.md). |

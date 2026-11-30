@@ -108,7 +108,7 @@ def send(subscription,payload):
         return webpush(subscription_info=subscription,data=json.dumps(payload),vapid_private_key=os.environ['VAPID_PRIVATE_KEY'],
                        vapid_claims={'sub':os.environ['VAPID_SUBJECT']},ttl=30,timeout=5,requests_session=session)
 
-def tick(db,schedule,realtime,sender=send,now=None):
+def tick(db,schedule,realtime,sender=send,now=None,*,stop_requested=None):
     clock=(lambda:int(now)) if now is not None else (lambda:int(time.time()))
     now=clock();sent=0;failures=0;departures={};started=time.monotonic();last_cursor=0
     with db() as c:
@@ -120,12 +120,13 @@ def tick(db,schedule,realtime,sender=send,now=None):
         watches=c.execute('SELECT * FROM push_watches ORDER BY (id<=?),id LIMIT 200',(cursor,)).fetchall()
         c.execute("INSERT INTO worker_status VALUES('push',?) ON CONFLICT(name) DO UPDATE SET heartbeat=excluded.heartbeat",(now,))
     for watch in watches:
-        if time.monotonic()-started>20:break
+        if (stop_requested and stop_requested()) or time.monotonic()-started>20:break
         last_cursor=watch['id']
         try:
             data=json.loads(cipher().decrypt(watch['payload'].encode()));sid=data['stop_id']
             if sid not in departures:departures[sid]=realtime.apply(schedule.departures(sid))[0]
             for dep in departures[sid]:
+                if stop_requested and stop_requested():break
                 current=clock()
                 if not reliable_prediction(dep,current):continue
                 key=dep['trip_id']+'|'+dep['service_date'];tag=hashlib.sha256((str(watch['id'])+key).encode()).hexdigest()[:24]

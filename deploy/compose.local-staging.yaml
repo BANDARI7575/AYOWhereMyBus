@@ -13,6 +13,7 @@ x-staging-environment: &staging-environment
   GTFS_DIR: /app/data/google_transit
   VAPID_PRIVATE_KEY: /run/secrets/ayo/vapid-private.pem
   # Disable inherited provider credentials and outbound proxies.
+  AYO_PROVIDER_MODE: staging-relays
   AYO_REALTIME_ENABLED: '0'
   AYO_MCTS_RELAY: '1'
   VEHICLES_URL: ''

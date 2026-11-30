@@ -11,8 +11,10 @@ WORKDIR /app
 COPY requirements.txt requirements.lock ./
 RUN pip install --no-cache-dir -r requirements.lock
 COPY . .
-RUN useradd --uid 10001 --create-home ayo && mkdir -p /app/instance && chown -R ayo:ayo /app
+RUN useradd --uid 10001 --create-home ayo \
+    && install -d -m 0700 -o ayo -g ayo /app/instance
 USER ayo
+ENV PYTHONDONTWRITEBYTECODE=1
 ENV BIND_HOST=0.0.0.0
 EXPOSE 8000
 VOLUME ["/app/instance"]

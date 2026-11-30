@@ -1,58 +1,97 @@
 name: ayo-production
+
+x-app-security: &app-security
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: ['/tmp:rw,noexec,nosuid,nodev,mode=1777']
+  stop_grace_period: 45s
+
+x-state-mounts: &state-mounts
+  - state:/app/instance
+  - type: bind
+    source: ${AYO_SECRET_DIR:?protected secret directory}
+    target: /run/secrets/ayo
+    read_only: true
+    bind:
+      create_host_path: false
+
 services:
   app:
+    <<: *app-security
     build:
       context: ..
     image: ayo:${AYO_RELEASE_ID:?set approved versioned release ID}
     env_file: ${AYO_ENV_FILE:?path to protected production env file}
     environment:
       AYO_ENV: production
+      AYO_PROVIDER_MODE: direct
       BIND_HOST: 0.0.0.0
       PROXY_HOPS: '1'
       PORT: '8000'
       COMMUNITY_DB: /app/instance/community.sqlite
       SCHEDULE_DB: /app/instance/schedule.sqlite
     restart: unless-stopped
-    volumes:
-      - state:/app/instance
-      - ${AYO_SECRET_DIR:?protected secret directory}:/run/secrets/ayo:ro
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    read_only: true
-    tmpfs: [/tmp]
+    networks: [backend, app-egress]
+    volumes: *state-mounts
+
   alerts:
+    <<: *app-security
     image: ayo:${AYO_RELEASE_ID:?set approved versioned release ID}
     command: [python, scripts/ops/run_alerts.py]
     env_file: ${AYO_ENV_FILE:?path to protected production env file}
     environment:
+      AYO_ENV: production
+      AYO_PROVIDER_MODE: direct
+      GEOAPIFY_API_KEY: ''
       COMMUNITY_DB: /app/instance/community.sqlite
       SCHEDULE_DB: /app/instance/schedule.sqlite
     depends_on: [app]
     restart: unless-stopped
-    volumes:
-      - state:/app/instance
-      - ${AYO_SECRET_DIR:?protected secret directory}:/run/secrets/ayo:ro
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    read_only: true
-    tmpfs: [/tmp]
+    networks: [worker-egress]
+    volumes: *state-mounts
     healthcheck:
       test: [CMD, python, scripts/ops/check_worker.py]
       interval: 30s
       timeout: 5s
+
   proxy:
     image: ${CADDY_IMAGE:?set tested Caddy image digest}
     environment:
       AYO_DOMAIN: ${AYO_DOMAIN:?approved HTTPS domain}
       TLS_EMAIL: ${TLS_EMAIL:?real TLS operator email}
     ports: ['80:80', '443:443', '443:443/udp']
+    networks: [ingress, backend]
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
       - tls:/data
       - proxy_config:/config
-    depends_on: [app]
+    depends_on:
+      app:
+        condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 45s
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
     security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, -T, '3', 'http://127.0.0.1:8081/api/ready']
+      interval: 15s
+      timeout: 5s
+
+networks:
+  ingress: {}
+  backend:
+    internal: true
+  app-egress: {}
+  worker-egress: {}
+
 volumes:
   state:
   tls:

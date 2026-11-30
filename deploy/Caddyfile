@@ -1,5 +1,8 @@
 {
+    admin off
     email {$TLS_EMAIL}
+    grace_period 30s
+    skip_install_trust
     log {
         format filter {
             # Runtime proxy errors can include the full URI and request headers.
@@ -17,10 +20,15 @@
     request_body @other_requests {
         max_size 8KB
     }
-    reverse_proxy app:8000 {
-        header_up X-Forwarded-For {remote_host}
-        header_up X-Forwarded-Proto {scheme}
-    }
+    # Caddy replaces client forwarding headers by default. No upstream is trusted.
+    reverse_proxy app:8000
     # Access logging is disabled here; Gunicorn logs redacted paths/status/latency.
     # Never enable raw URI logging without excluding GPS query strings.
+}
+
+http://:8081 {
+    bind 127.0.0.1
+    reverse_proxy /api/ready app:8000 {
+        header_up Host {$AYO_DOMAIN}
+    }
 }

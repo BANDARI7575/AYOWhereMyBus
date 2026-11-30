@@ -62,9 +62,8 @@ part of restructuring.
 
 `Dockerfile` retains its pinned Python image, non-root user and persistent
 `/app/instance` volume. Its command now points to the nested production launcher.
-`deploy/compose.yaml` retains app, alert sender, Caddy, private networking, state
-volumes, read-only filesystems and secret mounts. Alert commands/healthchecks use
-`scripts/ops/`. Build the proxy artifact from `deploy/Dockerfile.caddy` with
+`deploy/compose.yaml` runs the app, alert sender and Caddy. Build the proxy
+artifact from `deploy/Dockerfile.caddy` with
 `deploy/` as its build context. Set `CADDY_IMAGE` to the scanned artifact's
 immutable digest reference, and retain the previous reference for rollback.
 The Debian and Alpine security package pins require the exact versions to remain
@@ -74,6 +73,89 @@ reviewed and updated before rebuilding.
 Review `docker compose -f deploy/compose.yaml config --quiet` on
 the approved host with protected settings before any separately approved startup.
 Local checks do not certify Docker/Linux execution.
+
+### Production container controls
+
+- App and worker run as UID 10001 with all capabilities dropped,
+  `no-new-privileges` and read-only root filesystems. Their writable paths are the
+  shared state volume and private `/tmp` mounts with `noexec,nosuid,nodev`. The
+  protected secrets directory mounts read-only and must exist before starting.
+  App code in the image is root-owned. New state directories use mode 0700.
+  Verify ownership and permissions on reused volumes separately.
+- Caddy retains UID 0 to preserve access to existing root-owned certificate
+  and configuration volumes without changing their ownership. Its root
+  filesystem is read-only, privilege escalation is disabled, and
+  `NET_BIND_SERVICE` is the only granted capability. It permits binding ports
+  80 and 443 on Linux hosts that reserve ports below 1024.
+  `/data` and `/config` remain persistent and writable for Caddy's certificate
+  and configuration storage. Caddy's admin API is disabled, and certificate
+  trust-store installation is disabled inside the container. Updates use a
+  controlled service restart. A compromised Caddy process could still read or
+  alter its certificate keys and writable configuration, proxy traffic, and
+  reach Gunicorn over the private network. Keep those volumes private and
+  verify their ownership and mode on the production host. A future switch to
+  a non-root proxy requires a separate plan to migrate and verify those volumes.
+- Only Caddy publishes ports: 80/TCP for HTTP redirects and ACME HTTP challenges,
+  443/TCP for HTTPS and 443/UDP for HTTP/3. Caddy and Gunicorn communicate on
+  a dedicated internal network. The app and worker have separate egress
+  networks. They share SQLite state and the required secrets mount. Caddy mounts
+  neither. Docker host firewall and Docker daemon access are separate trust
+  boundaries. The bridges separate services and do not provide an outbound
+  destination allowlist.
+- Gunicorn has a 30-second graceful timeout and a 45-second container stop
+  window. The worker handles termination, finishes its current operation,
+  stops taking on new sends and clears its readiness heartbeat under the
+  existing exclusive lock. Caddy's 30-second grace period fits within its
+  45-second container stop window. The Caddy readiness listener binds only to
+  container loopback and checks the app's existing schedule and worker readiness.
+
+Production connects directly to the three official MCTS HTTPS feeds, with no
+provider credentials, and optionally to Geoapify for consented address search
+and walking directions. Production does not run the staging relays. Startup
+checks configuration without making third-party health a prerequisite to serving
+scheduled transit. Configured providers still need working DNS and TLS egress.
+Allow outbound HTTPS for MCTS, optional Geoapify, supported Web Push providers,
+and the selected Caddy ACME issuer. Review inherited standard proxy environment
+variables on the host, since outbound HTTP clients can honor them. If a host
+uses an outbound proxy, exclude loopback in `NO_PROXY` for local health checks.
+Browser weather remains a direct Open-Meteo request under the existing CSP. See
+[the runbook](RUNBOOK.md#3-secrets-and-full-release-configuration) for the
+environment variables.
+
+#### Ingress strategy pending hosting selection
+
+For direct ingress, Caddy terminates TLS and creates its own forwarding headers.
+Gunicorn does not independently trust forwarding headers. Flask trusts one hop
+from Caddy for scheme and client IP only. Do not add arbitrary trusted networks
+or increase the proxy hop count. Keep Caddy's private backend network limited to
+the app and proxy.
+
+If an edge proxy or tunnel is selected, decide where TLS terminates and how the
+origin authenticates the edge before changing forwarding trust. For a public
+origin, restrict ingress to the approved edge or use authenticated origin
+transport. With a private tunnel, remove unnecessary host publications. Verify
+the selected edge's actual header overwrite rules, authenticated trust boundary,
+origin bypass resistance, request limits and preservation of per-client rate
+limits. Verify public issuance and renewal, including the challenge method and
+writable certificate storage, on the chosen host. Local internal TLS does not
+verify public ACME issuance, renewal or origin isolation.
+
+#### Production-only verification before opening traffic
+
+- If Cloudflare is selected, choose the edge-to-origin transport and TLS
+  termination points, verify which forwarding headers the edge overwrites,
+  and scope Caddy's trust to the authenticated edge path. Verify that the
+  actual firewall prevents bypassing the edge and that Gunicorn is unpublished.
+- Confirm public certificate issuance and renewal for the chosen challenge
+  and verify certificate storage permissions across a native restart.
+- Test live consent-based address geocoding with the production Geoapify
+  credential. Verify opt-in Web Push on physical devices with the production
+  configuration, without using rider subscriptions for testing.
+- Verify startup, effective UID and capabilities, readiness, shutdown,
+  persistence and provider egress on the native production host. Refresh the
+  vulnerability DB, scan the exact immutable app and Caddy artifacts for
+  the chosen architecture, and triage the remaining High findings documented
+  below before accepting production risk.
 
 ### Container security review, November 30, 2026
 

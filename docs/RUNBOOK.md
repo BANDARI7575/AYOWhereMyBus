@@ -6,7 +6,7 @@ Operational procedures reviewed for repository restructuring on November 13, 202
 
 Use a reviewed local artifact and retain its manifest/hash and previous approved artifact. Create with `python scripts/ops/package_release.py --output /protected/new-release.tar.gz`; verify with `python scripts/ops/verify_release.py /protected/new-release.tar.gz --sha256 RECEIPT_HASH`. These commands never publish or execute the archive. The artifact excludes secrets, runtime SQLite stores, backup files and virtual environments. Store the receipt separately. Invoke packaged shell scripts with `bash`.
 
-Runtime install: `python -m pip install -r requirements.lock`. QA: `npm ci`, install Playwright Chromium/WebKit, then the tests below. Docker uses a digest-pinned Python 3.12 image, non-root UID 10001; Caddy has a pinned digest in `.env.example`. Local QA ran Python 3.14/Gunicorn and actual loopback Caddy TLS, not Docker/Linux. Validate the chosen host before approval. Maintain a single application node: SQLite, feed caches and planner admission are not a distributed profile.
+Runtime install: `python -m pip install -r requirements.lock`. QA: `npm ci`, install Playwright Chromium/WebKit, then the tests below. Docker uses a digest-pinned Python 3.12 image and non-root UID 10001 for the app and worker. Set `CADDY_IMAGE` to the reviewed custom Caddy image's immutable digest. Validate the chosen host before approval. Maintain a single application node because SQLite, feed caches and planner admission are local.
 
 ## 2. Prepare official timetables
 
@@ -34,7 +34,10 @@ For manual building, export matching `GTFS_DIR` and a NEW `SCHEDULE_DB`, then `p
 | BACKUP_RETENTION_DAYS | Reviewed 7–365 days, default 30 |
 | PROXY_HOPS | `1` only behind exactly one trusted ingress replacing forwarded headers; otherwise `0` |
 | PORT / BIND_HOST | Default 8000 / loopback; Compose binds within private network only |
-| TRIP_UPDATES_URL / ALERTS_URL | Official defaults; override only with reviewed credential-free HTTPS source |
+| VEHICLES_URL / TRIP_UPDATES_URL / ALERTS_URL | Optional. Leave unset or supply the exact official HTTPS URLs in `.env.example`. Startup rejects empty values, relay addresses and other overrides in direct mode. |
+| GEOAPIFY_API_KEY | Optional server-side key. A configured key enables address search after consent. Keep it in the protected app environment. |
+| AYO_WALKING_ENABLED | Optional. Defaults to `0`. Set to `1` with a Geoapify key to enable consent-based walking directions. |
+| AYO_PROVIDER_MODE | Compose sets `direct` in production. The separate local staging Compose file selects `staging-relays`. Leave `AYO_MCTS_RELAY`, `AYO_WALKING_RELAY` and `AYO_WALKING_KEY_FILE` unset in production. |
 
 Generate push keys with `python scripts/ops/generate_push_keys.py --directory /protected/NEW-keys --contact REAL_EMAIL`; output is private files, not printed secrets. Import into secret manager. Generate the separate backup key using `cryptography.fernet.Fernet.generate_key()` into a protected secret file/manager without logging it. Retain old encryption keys for as long as corresponding backups need recovery. Changing push keys invalidates existing subscriptions; plan opt-in renewal rather than silently promising delivery.
 
@@ -42,13 +45,13 @@ Generate push keys with `python scripts/ops/generate_push_keys.py --directory /p
 
 ## 4. Host, HTTPS and process preparation
 
-`deploy/compose.yaml` prepares app, sender and Caddy with persistent state/TLS volumes, private backend, read-only root filesystems and dropped app capabilities. Select approved host/domain and set `AYO_RELEASE_ID`, `AYO_ENV_FILE`, `AYO_SECRET_DIR`, `CADDY_IMAGE`, `AYO_DOMAIN`, `TLS_EMAIL` in the Compose invocation environment. Domain/DNS, certificate account and ports require operator provisioning. Application secrets belong in its protected env file and readonly secrets directory.
+`deploy/compose.yaml` prepares the app, sender and Caddy with persistent state/TLS volumes and read-only root filesystems. Select the approved host and set `AYO_RELEASE_ID`, `AYO_ENV_FILE`, `AYO_SECRET_DIR`, `CADDY_IMAGE`, `AYO_DOMAIN` and `TLS_EMAIL` in the Compose invocation environment. The VAPID file must already exist under the mounted secrets directory and be readable by UID 10001 with mode 0600. Start with a protected directory containing only the files required by the release. Domain/DNS, certificate account and ingress require operator provisioning. See [Production container controls](DEPLOYMENT.md#production-container-controls) for the network and storage layout.
 
 Before first startup on the approved staging host: `docker compose -f deploy/compose.yaml config --quiet`, build the reviewed image, initialize the persistent volume ownership to UID 10001 using the host's approved storage procedure, and prepare `/app/instance/schedule.sqlite` with matching GTFS. A one-off container `python -c 'from backend.services.transit_engine import Schedule; Schedule().build()'` can build the initial index before app startup; set its environment/volume explicitly. Never create an empty index by starting the public app first. Keep candidate timetable activation and backups operator-controlled.
 
 `bash deploy/release.sh` is a dry run. Only after explicit approval, set a protected in-container persistent `AYO_BACKUP_DIR` and invoke `bash deploy/release.sh --apply` (or `--apply --first-install` for genuinely empty installation). Existing installs take an encrypted online backup first. The script builds/starts and waits for health; it does not establish all public acceptance gates. On health failure keep ingress closed and investigate; do not bypass readiness.
 
-Keep the backend port unreachable outside the container/loopback network. Caddy replaces forwarded headers and terminates TLS. Verify the actual approved HTTPS host, HSTS, secure cookies, direct-backend rejection and spoofed forwarding resistance. Health/readiness allow local supervisor HTTP; rider APIs require HTTPS in production. Local internal-CA tests did not install a trust root or provision public TLS. Configure ingress request size/time limits and privacy-preserving logs; no raw query strings/GPS, IPs, tokens, cookies or report bodies in retained access logs. Ensure host/container restart and disk-failure alerting; health checks alone do not restart every unhealthy process.
+Keep Gunicorn unpublished and limit access to its Docker networks to the services that need it. The current single-hop profile lets Caddy terminate TLS, ignores client-supplied forwarding headers at Caddy, and trusts only Caddy's sanitized client address and scheme in Flask. Verify the actual approved HTTPS host, HSTS, secure cookies, direct-backend rejection and spoofed forwarding resistance. Health/readiness allow local supervisor HTTP. Rider APIs require HTTPS in production. Configure privacy-preserving logs and ingress request size and time limits. Keep raw queries, GPS data, IPs, tokens, cookies and report bodies out of retained access logs. Health checks alone do not restart every unhealthy process.
 
 ## 5. Moderator operation and abuse
 

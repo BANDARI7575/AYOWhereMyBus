@@ -56,6 +56,18 @@ class OperationsTests(test_release.ApiTests):
             class RT:
                 def apply(self,rows):return rows,'fresh'
             sent=[]
+            stopping=False
+            class StoppingRT:
+                def apply(self,rows):
+                    nonlocal stopping
+                    stopping=True
+                    return rows,'fresh'
+            self.assertEqual(tick(release_api.db,Schedule(),StoppingRT(),
+                                  lambda sub,data:sent.append(data),now,
+                                  stop_requested=lambda:stopping),0)
+            self.assertEqual(sent,[])
+            with release_api.db() as c:
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM push_deliveries').fetchone()[0],0)
             self.assertEqual(tick(release_api.db,Schedule(),RT(),lambda sub,data:sent.append(data),now),1)
             self.assertEqual(sent[0]['language'],'es');self.assertEqual(tick(release_api.db,Schedule(),RT(),lambda *a:sent.append(a),now+1),0)
             self.assertEqual(self.client.post('/api/push/unsubscribe',json={}).status_code,200)
