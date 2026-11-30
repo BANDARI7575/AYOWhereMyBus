@@ -58,3 +58,25 @@ test('planner request failures have actionable English and Spanish messages',()=
  assert.match(journeyFailure({code:'timeout'},true),/tardó demasiado/);
  assert.match(journeyFailure({status:429},true),/Espera un minuto/);
 });
+
+test('Tomorrow is the next Milwaukee calendar date across UTC midnight and DST', () => {
+  const {chicagoTomorrow,chicagoDeparture}=require('../../static/js/journey.js');
+  assert.equal(chicagoTomorrow(Date.parse('2026-11-01T04:30:00Z')),'2026-11-01');
+  assert.equal(chicagoTomorrow(Date.parse('2026-12-31T23:30:00Z')),'2027-01-01');
+  assert.equal(chicagoDeparture('2026-11-01T09:00'),'2026-11-01T15:00:00.000Z');
+  assert.throws(()=>chicagoDeparture('2026-02-30T12:00'),/valid Milwaukee/);
+});
+
+test('journey validation rejects inconsistent, unopted, or infeasible payloads', () => {
+  const {validJourney}=require('../../static/js/journey.js');
+  const scheduled=require('../fixtures/journey.json');
+  const walking=require('../fixtures/journey-walk.json');
+  assert.equal(validJourney(scheduled,'1','3',false),true);
+  assert.equal(validJourney(walking,'1','3',true),true);
+  assert.equal(validJourney(walking,'1','3',false),false);
+  assert.equal(validJourney(scheduled,'3','1',false),false);
+  assert.equal(validJourney({...scheduled,valid_until:scheduled.departure+1},'1','3',false),false);
+  assert.equal(validJourney({...walking,legs:walking.legs.map((leg,i)=>i===2?{...leg,minimum_connection_seconds:1000}:leg)},'1','3',true),false);
+  assert.equal(validJourney({...scheduled,legs:[{...scheduled.legs[0],geometry:[[43,999]]},scheduled.legs[1]]},'1','3',false),false);
+  assert.equal(validJourney({...scheduled,legs:[scheduled.legs[0]]},'1','3',false),false);
+});

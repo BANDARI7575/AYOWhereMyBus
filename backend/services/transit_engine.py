@@ -15,6 +15,28 @@ from backend.services.stops_service import distance_km
 TZ = ZoneInfo('America/Chicago')
 from backend.paths import PROJECT_ROOT as ROOT, GTFS_DIR
 MIN_TRANSFER_SECONDS = 180  # AYO planning buffer, not an MCTS guarantee.
+JOURNEY_HORIZON_SECONDS = 8 * 3600
+JOURNEY_FRESHNESS_SECONDS = 300
+
+
+def latest_journey_start(legs):
+    """Return the last start for fixed boardings, or None for a walking-only path."""
+    walking = 0
+    first_start = None
+    previous_arrival = None
+    for leg in legs:
+        if leg['type'] == 'walk':
+            walking += leg['arrival'] - leg['departure']
+            continue
+        if previous_arrival is None:
+            first_start = leg['departure'] - walking
+        else:
+            required = max(walking + MIN_TRANSFER_SECONDS, leg.get('minimum_connection_seconds', 0))
+            if leg['departure'] - previous_arrival < required:
+                raise ValueError('Scheduled connection no longer meets its minimum time')
+        previous_arrival = leg['arrival']
+        walking = 0
+    return first_start
 
 def service_epoch(day, value):
     """GTFS times measure seconds from local noon minus twelve hours (DST safe)."""
@@ -84,6 +106,16 @@ class Schedule:
                 if r['exception_type']=='1': active.add(r['service_id'])
                 else: active.discard(r['service_id'])
             return active
+    def timetable_coverage(self):
+        """Read the published service-date bounds from the currently installed index."""
+        with self.connect() as c:
+            first, last = c.execute('SELECT MIN(date), MAX(date) FROM calendar_dates').fetchone()
+            starts, ends = [first], [last]
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='calendar'").fetchone():
+                first, last = c.execute('SELECT MIN(start_date), MAX(end_date) FROM calendar').fetchone()
+                starts.append(first)
+                ends.append(last)
+        return min(filter(None, starts), default=None), max(filter(None, ends), default=None)
     def departures(self, stop, now=None, horizon=7200):
         now=(now or datetime.now(TZ)).astimezone(TZ); output=[]
         with self.connect() as c:
@@ -142,6 +174,7 @@ class Schedule:
         if origin == destination:
             raise ValueError('Choose different origin and destination stops')
         now = now or datetime.now(TZ)
+        requested_at = int(now.timestamp())
         result = self.plan(origin, destination, now, allow_walks=allow_walks,choice=choice)
         with self.connect() as c:
             def stop_info(stop_id):
@@ -201,9 +234,13 @@ class Schedule:
                 leg['transfer_margin_seconds'] = margin
                 leg['connection_risk'] = 'tight' if margin < 300 else 'scheduled_only'
             previous_bus = leg
+        latest_start = latest_journey_start(legs)
+        valid_until = requested_at + JOURNEY_FRESHNESS_SECONDS
+        if latest_start is not None:
+            valid_until = min(valid_until, latest_start)
         return {**result, 'status': 'ok' if legs else 'no_route', 'timezone': str(TZ),
-                'requested_at': int(now.timestamp()), 'departure': departure,
-                'valid_until': (min(departure,int(now.timestamp())+300) if rides else int(now.timestamp())+300) if legs else None,
+                'requested_at': requested_at, 'departure': departure, 'latest_start_at': latest_start,
+                'valid_until': valid_until if legs else None,
                 'minimum_transfer_seconds': MIN_TRANSFER_SECONDS,'estimated_walks_allowed':allow_walks,
                 'duration_seconds': result['arrival'] - departure if legs else None,
                 'initial_wait_seconds': departure - int(now.timestamp()) if legs else None,
@@ -256,13 +293,14 @@ class Schedule:
                 choices=[(destination,meters(sid,destination))] if final and sid!=destination and meters(sid,destination)<=400 else [] if final else neighbors(sid)
                 for tid,d in choices:
                     duration=max(120,math.ceil(d/1.1))
-                    insert(store,tid,(int(at)+duration,extend(legs,{'type':'walk','from':sid,'to':tid,'meters':round(d),'departure':int(at),'arrival':int(at)+duration})))
+                    start = math.ceil(at)
+                    insert(store,tid,(start+duration,extend(legs,{'type':'walk','from':sid,'to':tid,'meters':round(d),'departure':start,'arrival':start+duration})))
             frontier={origin:[(now.timestamp(),[])]}
             if allow_walks:walk_from(frontier,origin,frontier[origin][0])
             candidates=list(frontier.get(destination,[]))
             @lru_cache(maxsize=4096)
             def stop_departures(sid):
-                return self.departures(sid,now,8*3600)
+                return self.departures(sid,now,JOURNEY_HORIZON_SECONDS)
             @lru_cache(maxsize=2048)
             def trip_rows(trip):
                 return [dict(r) for r in c.execute('SELECT * FROM stop_times WHERE trip_id=? ORDER BY CAST(stop_sequence AS INTEGER)',(trip,))]
@@ -271,13 +309,13 @@ class Schedule:
                 next_round={}
                 for sid,labels in frontier.items():
                     for at,legs in labels:
-                        if time.monotonic()>deadline:raise ValueError('Journey search exceeded limits. Try closer stops or the official MCTS planner.')
+                        if time.monotonic()>deadline:raise TimeoutError('Journey search exceeded limits')
                         previous_bus=next((l for l in reversed(legs) if l['type']=='bus'),None)
                         start=at+(MIN_TRANSFER_SECONDS if previous_bus else 0)
                         # Keep a per-stop bounded departure horizon. Labels from distinct
                         # incoming trips must not collapse before transfer selectors apply.
                         for dep in [d for d in stop_departures(sid) if start<=d['scheduled_epoch']<=start+7200][:100]:
-                            if time.monotonic()>deadline:raise ValueError('Journey search exceeded limits. Try closer stops or the official MCTS planner.')
+                            if time.monotonic()>deadline:raise TimeoutError('Journey search exceeded limits')
                             if previous_bus:
                                 if dep['trip_id']==previous_bus['trip_id']:continue
                                 rules=c.execute('SELECT * FROM transfers WHERE from_stop_id=? AND to_stop_id=?',(previous_bus['to'],sid)).fetchall()
@@ -304,6 +342,8 @@ class Schedule:
                                     excluded_detour=True
                                     continue
                                 bus={'type':'bus','service_date':dep['service_date'],'route':dep['route_id'],'trip_id':dep['trip_id'],'shape_id':dep['shape_id'],'headsign':dep['trip_headsign'],'direction_id':dep['direction_id'],'from':sid,'to':target,'departure':dep['scheduled_epoch'],'arrival':int(arrival),'distance_meters':round(distance),'from_sequence':int(dep['stop_sequence']),'to_sequence':int(row['stop_sequence'])}
+                                if previous_bus:
+                                    bus['minimum_connection_seconds'] = minimum
                                 insert(next_round,target,(arrival,extend(legs,bus)))
                 if allow_walks:
                     for sid,labels in list(next_round.items()):

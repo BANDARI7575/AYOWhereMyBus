@@ -4,6 +4,7 @@
     {
       "type": "bus",
       "route": "R",
+      "service_date": "20261110",
       "trip_id": "T",
       "shape_id": "X",
       "headsign": "B",
@@ -41,6 +42,7 @@
     {
       "type": "bus",
       "route": "R",
+      "service_date": "20261110",
       "trip_id": "U",
       "shape_id": "X",
       "headsign": "C",
@@ -81,6 +83,7 @@
   "status": "ok",
   "timezone": "America/Chicago",
   "requested_at": 1794290400,
+  "valid_until": 1794290700,
   "departure": 1794291000,
   "duration_seconds": 1500,
   "initial_wait_seconds": 600,

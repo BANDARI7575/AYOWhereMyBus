@@ -93,21 +93,28 @@ checks below establish the observed live/API behavior.
 - Leave Now selects the current-time mode, clears/disables the future input,
   gives confirmation and does not submit a search. Find My Journey sends no
   future override; backend tests verify America/Chicago request-time handling
-  and separate cache entries from future searches. Existing short-lived journey
-  caching remains unchanged.
+  and separate cache entries from future searches. The short-lived journey
+  cache also separates Milwaukee service windows at timetable boundaries.
 - Depart At converts the selected Milwaukee wall time to an explicit instant;
   invalid, past, ambiguous/nonexistent DST and unsupported windows are rejected.
+  Tomorrow opens at an editable 9:00 a.m. on Milwaukee's next calendar date.
   Swap exchanges selected IDs and their displayed locations, preserving time.
 - **Arrive By remains unsupported.** Its visible explanation and official-planner
-  fallback are tested; it does not silently substitute a departure-time search.
+  fallback are tested. The API rejects Arrive By and conflicting time parameters.
+- The installed GTFS calendar determines coverage. An uncovered search window
+  has a distinct response from a covered search with no connection. Overnight
+  trips can still use the preceding published service date.
+- Results expire at the earlier of five minutes after the request and the latest
+  feasible start, accounting for the walk to boarding and checking transfer
+  minimums. An itinerary that has already missed that cutoff is rejected.
 - Search is bounded to two bus rides, four incoming labels per stop and an
   eight-hour horizon with an eight-second computation budget. Ranking includes
   transfer, walking and backtracking penalties. It is not a globally optimal
   router, but a fast legitimate walk is not forcibly replaced by a bus.
-- Walking connections are enabled by the current checkbox default. They are
-  straight-line estimates, not verified crossings, safe/accessible paths or
-  turn-by-turn navigation. Walking legs contain `estimated: true` and empty
-  geometry; UI copy discloses these limits. External map links remain available.
+- Walking connections are off by default. Riders can opt in to straight-line
+  estimates. Walking legs contain `estimated: true` and empty geometry. The
+  estimates do not verify crossings, accessibility, or pedestrian routes.
+  External map links remain available.
 - Official-data direct-bus checks observed Route 14 between Stops 2783 and 9651
   with walking disabled. Separate walking-enabled cases retained their estimate
   labels and no invented geometry.

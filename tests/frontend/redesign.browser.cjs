@@ -53,7 +53,7 @@ const base=process.env.AYO_TEST_URL||'http://127.0.0.1:5055';const results=[];
   await page.locator('.app-nav [data-view=trip]').click();
   assert.equal(await page.locator('.journey-search-grid').evaluate(n=>[...n.children].map(x=>x.classList.contains('journey-swap')?'swap':x.querySelector('input')?.id).join(',')),'planFrom,swap,planTo');
   await page.evaluate(stops=>dispatchEvent(new CustomEvent('ayo:planner-context',{detail:{from:stops[0],to:stops[1]}})),stops);
-  await page.locator('#planJourney').click();await page.locator('#journeyResults h3').waitFor();assert.deepEqual(planned,{from:'1',to:'3',walking:'1',choice:'0'});assert.equal(await page.evaluate(()=>Object.values(state.map._layers).filter(l=>l instanceof L.Polyline).length),2);
+  await page.locator('#planJourney').click();await page.locator('#journeyResults h3').waitFor();assert.deepEqual(planned,{from:'1',to:'3',walking:'0',choice:'0'});assert.equal(await page.evaluate(()=>Object.values(state.map._layers).filter(l=>l instanceof L.Polyline).length),2);
   await page.getByRole('button',{name:language==='es'?'Guardar viaje':'Save Journey',exact:true}).click();
   const priorView=await page.evaluate(()=>AyoSite.activeView);await page.locator('#languageButton').click();await page.waitForLoadState('load');await page.waitForFunction(()=>window.AyoSite);await page.evaluate(()=>AyoI18n.ready);assert.equal(await page.evaluate(()=>AyoSite.activeView),priorView);assert.equal(await page.locator('html').getAttribute('lang'),language==='es'?'en':'es');
   // Return to the original language while preserving the selected destination.

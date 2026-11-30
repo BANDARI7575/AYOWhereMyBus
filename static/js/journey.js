@@ -24,7 +24,11 @@
     return tr(es, 'Stop search is unavailable. Check your connection and try again.', 'La búsqueda no está disponible. Revisa tu conexión e inténtalo de nuevo.');
   }
   function journeyFailure(error, es=false) {
-    if(error.code==='timeout')return tr(es,'Journey search timed out. Retry, or use the official MCTS planner.','La búsqueda del viaje tardó demasiado. Reinténtalo o usa el planificador oficial de MCTS.');
+    if(error.code==='timeout'||error.code==='journey_timeout'||error.status===504)return tr(es,'Journey search timed out. Retry, or use the official MCTS planner.','La búsqueda del viaje tardó demasiado. Reinténtalo o usa el planificador oficial de MCTS.');
+    if(error.code==='planner_busy')return tr(es,'Journey planner is busy. Try again shortly.','El planificador está ocupado. Reinténtalo en unos momentos.');
+    if(error.code==='timetable_outside_coverage')return tr(es,'The installed timetable does not cover this search window. Choose another time or use the official MCTS planner.','El horario disponible no cubre el periodo de búsqueda. Elige otra hora o usa el planificador oficial de MCTS.');
+    if(error.code==='timetable_unavailable')return tr(es,'The MCTS timetable is temporarily unavailable. Try again later.','El horario de MCTS no está disponible temporalmente. Reinténtalo más tarde.');
+    if(error.code==='journey_expired')return tr(es,'This itinerary can no longer be started. Search again before traveling.','Ya no se puede iniciar este viaje. Busca de nuevo antes de viajar.');
     if(error.status===429)return tr(es,'Too many journey searches. Wait a minute, then retry.','Demasiadas búsquedas de viajes. Espera un minuto y reinténtalo.');
     if(error.status===400)return tr(es,'Check your selected stops and future Milwaukee departure time, then retry.','Comprueba las paradas elegidas y la hora futura de salida de Milwaukee y reinténtalo.');
     if(error.code==='invalid_response')return tr(es,'Journey data is incomplete or unavailable. Retry or use the official planner.','Los datos del viaje están incompletos o no disponibles. Reinténtalo o usa el planificador oficial.');
@@ -40,12 +44,66 @@
     const a = leg.from_stop, b = leg.to_stop;
     return `https://www.google.com/maps/dir/?api=1&origin=${a.latitude},${a.longitude}&destination=${b.latitude},${b.longitude}&travelmode=walking`;
   }
+  const chicagoClock = new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  function chicagoTomorrow(now = Date.now()) {
+    const today = chicagoClock.format(now).slice(0,10);
+    const tomorrow = new Date(Date.parse(today+'T00:00:00Z')+86400000);
+    return tomorrow.toISOString().slice(0,10);
+  }
   function chicagoDeparture(value) {
     if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value))throw Error('Choose a valid Milwaukee departure time');
-    const parts=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-    const candidates=[5,6].map(h=>new Date(Date.parse(value+'Z')+h*3600000)).filter(d=>parts.format(d).replace(' ','T')===value);
+    const wall = Date.parse(value+'Z');
+    if(!Number.isFinite(wall)||new Date(wall).toISOString().slice(0,16)!==value)throw Error('Choose a valid Milwaukee departure time');
+    const candidates=[5,6].map(h=>new Date(wall+h*3600000)).filter(d=>chicagoClock.format(d).replace(' ','T')===value);
     if(candidates.length!==1)throw Error('This time is invalid or ambiguous during the clock change. Choose another time.');
     return candidates[0].toISOString();
+  }
+  function validJourney(data, from, to, walking, departure = '') {
+    const stop = point => validPoint(point)&&typeof point.stop_id==='string'&&!!point.stop_id&&typeof point.name==='string'&&!!point.name;
+    const epoch = value => Number.isSafeInteger(value)&&value>0&&value<=8640000000000;
+    const geometry = point => Array.isArray(point)&&point.length===2&&validPoint({latitude:point[0],longitude:point[1]});
+    if(!data||!Array.isArray(data.legs)||!epoch(data.requested_at)||!stop(data.origin)||!stop(data.destination)||
+       data.origin.stop_id!==from||data.destination.stop_id!==to)return false;
+    if(departure?data.requested_departure_at!==Date.parse(departure)/1000:data.requested_departure_at!==undefined)return false;
+    for(const key of ['nearby_origin_stops','nearby_destination_stops']){
+      if(data[key]!==undefined&&(!Array.isArray(data[key])||data[key].some(point=>!stop(point)||!Number.isFinite(point.distance_meters)||point.distance_meters<0)))return false;
+    }
+    if(data.nearby_trip&&(!Number.isFinite(data.straight_line_distance_meters)||data.straight_line_distance_meters<0))return false;
+    if(data.status==='no_route')return data.legs.length===0&&data.arrival==null;
+    if(data.status!=='ok'||!data.legs.length||!epoch(data.valid_until)||!epoch(data.departure)||!epoch(data.arrival)||
+       data.duration_seconds!==data.arrival-data.departure||!Number.isSafeInteger(data.initial_wait_seconds)||data.initial_wait_seconds<0||
+       data.departure<(data.requested_departure_at??data.requested_at))return false;
+    if(data.choices_available!==undefined&&(!Number.isInteger(data.choices_available)||data.choices_available<1||data.choices_available>3||
+       !Number.isInteger(data.selected_choice)||data.selected_choice<0||data.selected_choice>=data.choices_available))return false;
+    let previous = {arrival:data.departure,to:from}, buses=0, walks=0, walkTime=0;
+    let latestStart=null, lastBoardedArrival=null;
+    const transferBuffer=data.minimum_transfer_seconds??180;
+    if(!Number.isSafeInteger(transferBuffer)||transferBuffer<0)return false;
+    for(const leg of data.legs){
+      if(!leg||!stop(leg.from_stop)||!stop(leg.to_stop)||leg.from!==leg.from_stop.stop_id||leg.to!==leg.to_stop.stop_id||
+         leg.from!==previous.to||!epoch(leg.departure)||!epoch(leg.arrival)||leg.departure<previous.arrival||leg.arrival<leg.departure||
+         leg.duration_seconds!==leg.arrival-leg.departure||!Array.isArray(leg.geometry)||!leg.geometry.every(geometry))return false;
+      if(leg.type==='bus'){
+        if(!['route','route_number','trip_id'].every(key=>typeof leg[key]==='string'&&leg[key])||
+           typeof leg.service_date!=='string'||!/^\d{8}$/.test(leg.service_date)||
+           (leg.headsign!=null&&typeof leg.headsign!=='string'))return false;
+        if(buses){
+          const minimum=leg.minimum_connection_seconds??0;
+          if(!Number.isSafeInteger(minimum)||minimum<0||leg.departure-lastBoardedArrival<Math.max(minimum,walkTime+transferBuffer))return false;
+        }else latestStart=leg.departure-walkTime;
+        walkTime=0;lastBoardedArrival=leg.arrival;
+        buses++;
+      }else if(leg.type==='walk'){
+        if(!walking||!Number.isFinite(leg.meters)||leg.meters<0||leg.duration_seconds===0||leg.geometry.length)return false;
+        walkTime+=leg.duration_seconds;
+        walks++;
+      }else return false;
+      previous=leg;
+    }
+    return data.legs[0].departure===data.departure&&previous.to===to&&previous.arrival===data.arrival&&
+      (data.latest_start_at===undefined||data.latest_start_at===latestStart)&&
+      data.valid_until<=Math.min(data.requested_at+300,latestStart??Infinity)&&
+      data.transfers===Math.max(0,buses-1)&&data.walking_estimated===(walks>0);
   }
   function mount(document, win) {
     const panel = document.querySelector('#journey .journey-panel');
@@ -60,7 +118,7 @@
       return n;
     };
     const resultMaps=[];function clearResultMaps(){for(const dispose of resultMaps.splice(0))dispose();}
-    let version = 0, request = null, mapLayer = null, itinerary = null, choice=0, mapSuppressed=false;
+    let version = 0, request = null, mapLayer = null, itinerary = null, expiryTimer, choice=0, mapSuppressed=false;
     panel.replaceChildren();
     panel.classList.add('journey-experience');
     add('p', t('Your next ride starts here.', 'Tu próximo viaje empieza aquí.'), panel, 'journey-kicker');
@@ -69,11 +127,38 @@
     win.AyoLocationSearch?.ready?.then(()=>{if(win.AyoLocationSearch.placesAvailable)providerNote.textContent=t('Official stop suggestions appear as you type. When you select Search places, AYO sends the address or place you entered to Geoapify.','Las sugerencias de paradas oficiales aparecen al escribir. Al pulsar Buscar lugares, AYO envía a Geoapify la dirección o el lugar que escribiste.');});
     const form = add('form', '', panel);
     const fields = add('div', '', form, 'journey-search-grid');
-    const modeLabel=add('label',t('Travel time','Hora de viaje'),form);const mode=add('select','',form);mode.id='journeyTimeMode';modeLabel.htmlFor=mode.id;for(const [value,label]of [['now',t('Leave now','Salir ahora')],['depart',t('Depart at','Salir a las')],['arrive',t('Arrive by','Llegar antes de')]]){const o=add('option',label,mode);o.value=value;}
-    const timePills=add('div','',form,'journey-time-pills');timePills.setAttribute('role','group');timePills.setAttribute('aria-label',t('Departure time','Hora de salida'));for(const value of ['now','depart']){const b=add('button',value==='now'?t('Leave now','Salir ahora'):t('Depart at','Salir a las'),timePills);b.type='button';b.dataset.timeMode=value;b.setAttribute('aria-pressed',String(value==='now'));b.onclick=()=>{mode.value=value;mode.dispatchEvent(new Event('change'));};}
-    const whenLabel=add('label',t('Departure date and time','Fecha y hora de salida'),form);const when=add('input','',whenLabel);when.type='datetime-local';when.id='journeyDepartAt';whenLabel.hidden=true;when.disabled=true;mode.onchange=()=>{for(const b of timePills.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.timeMode===mode.value));whenLabel.hidden=mode.value==='now';when.disabled=mode.value==='now';if(mode.value==='now')when.value='';whenLabel.firstChild.textContent=mode.value==='arrive'?t('Arrival date and time · Milwaukee','Fecha y hora de llegada · Milwaukee'):t('Departure date and time · Milwaukee','Fecha y hora de salida · Milwaukee');invalidate();if(mode.value==='now')status.textContent=t('Leave now selected. Find my journey will use the current Milwaukee time when you search.','Salir ahora seleccionado. Buscar mi viaje usará la hora actual de Milwaukee al realizar la búsqueda.');if(mode.value==='arrive')status.textContent=t('Arrive by is not supported by this routing engine. Use the official MCTS planner; no departure search will be substituted.','Este motor no admite Llegar antes de. Usa el planificador oficial de MCTS; no se sustituirá por una búsqueda de salida.');};when.onchange=invalidate;
+    const modeLabel=add('label',t('Travel time','Hora de viaje'),form);
+    const mode=add('select','',form);mode.id='journeyTimeMode';mode.tabIndex=-1;modeLabel.htmlFor=mode.id;
+    const timeModes=[['now',t('Leave now','Salir ahora')],['depart',t('Depart at','Salir a las')],['tomorrow',t('Tomorrow','Mañana')]];
+    for(const [value,label] of [...timeModes,['arrive',t('Arrive by','Llegar antes de')]])add('option',label,mode).value=value;
+    const timePills=add('div','',form,'journey-time-pills');timePills.setAttribute('role','group');timePills.setAttribute('aria-label',t('Departure time','Hora de salida'));
+    for(const [value,label] of timeModes){
+      const button=add('button',label,timePills);button.type='button';button.dataset.timeMode=value;button.setAttribute('aria-pressed',String(value==='now'));
+      button.onclick=()=>{mode.value=value;mode.dispatchEvent(new Event('change'));};
+    }
+    const whenLabel=add('label',t('Departure date and time','Fecha y hora de salida'),form);
+    const when=add('input','',whenLabel);when.type='datetime-local';when.id='journeyDepartAt';whenLabel.hidden=true;when.disabled=true;
+    function syncTimeButtons(){
+      for(const button of timePills.querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.timeMode===mode.value));
+    }
+    mode.onchange=()=>{
+      syncTimeButtons();
+      whenLabel.hidden=when.disabled=mode.value==='now'||mode.value==='arrive';
+      if(mode.value==='now')when.value='';
+      if(mode.value==='tomorrow')when.value=chicagoTomorrow()+'T09:00';
+      whenLabel.firstChild.textContent=t('Departure date and time · Milwaukee','Fecha y hora de salida · Milwaukee');
+      invalidate();
+      if(mode.value==='now')status.textContent=t('Leave now selected. Find my journey will use the current Milwaukee time when you search.','Salir ahora seleccionado. Buscar mi viaje usará la hora actual de Milwaukee al realizar la búsqueda.');
+      if(mode.value==='arrive')status.textContent=t('Arrive by is not supported by this routing engine. Use the official MCTS planner; no departure search will be substituted.','Este motor no admite Llegar antes de. Usa el planificador oficial de MCTS; no se sustituirá por una búsqueda de salida.');
+    };
+    when.onchange=()=>{
+      if(mode.value==='tomorrow'&&when.value.slice(0,10)!==chicagoTomorrow()){mode.value='depart';syncTimeButtons();}
+      invalidate();
+    };
     add('p',t('All times use Milwaukee time. Arrive by requires the official planner.','Las horas corresponden a Milwaukee. Llegar antes de requiere el planificador oficial.'),form,'tiny-note');
-    const walkingLabel=add('label','',form,'journey-walking-choice');const walking=add('input','',walkingLabel);walking.type='checkbox';walking.id='allowEstimatedWalking';walking.checked=true;add('span',t('Include walking connections','Incluir conexiones a pie'),walkingLabel);walking.addEventListener('change',invalidate);
+    const walkingLabel=add('label','',form,'journey-walking-choice');const walking=add('input','',walkingLabel);
+    walking.type='checkbox';walking.id='allowEstimatedWalking';
+    add('span',t('Include estimated walking connections','Incluir conexiones a pie estimadas'),walkingLabel);walking.addEventListener('change',invalidate);
     const help=add('details','',form,'journey-planning-help');add('summary',t('ⓘ How trips are planned','ⓘ Cómo se planifican los viajes'),help);help.append(providerNote);const timeHint=form.querySelector(':scope>.tiny-note');if(timeHint)help.append(timeHint);add('p',t('Scheduled service, up to one transfer. Walking connections use straight-line estimates; access walking and pedestrian accessibility are not verified.','Servicio programado, hasta un transbordo. Las conexiones a pie se estiman en línea recta; no se verifica el acceso peatonal ni la accesibilidad.'),help,'tiny-note');const arriveChoice=add('button',t('Arrive by','Llegar antes de'),help);arriveChoice.type='button';arriveChoice.onclick=()=>{mode.value='arrive';mode.dispatchEvent(new Event('change'));};
     const recent=add('section','',form,'journey-recent');recent.setAttribute('aria-label',t('Saved & Recent','Guardado y reciente'));
     const status = add('p', '', form, 'journey-status');
@@ -89,6 +174,7 @@
     results.id = 'journeyResults'; results.setAttribute('aria-label', t('Journey results', 'Resultados del viaje'));
     const freshness = add('p', '', panel, 'journey-freshness'); freshness.setAttribute('role','status');results.before(freshness);
     function updateExpiry() {
+      win.clearTimeout(expiryTimer);
       const expired = !!(itinerary && itinerary.legs.length && itineraryExpired(itinerary));
       freshness.textContent = expired
         ? t('This itinerary has expired. Search again before traveling; scheduled connections may no longer be reachable.',
@@ -96,11 +182,17 @@
       results.dataset.expired=String(expired);
       results.querySelectorAll('[data-requires-current]').forEach(button=>button.disabled=expired);
       if(expired){clearMap();clearResultMaps();}
+      else if(itinerary?.legs.length)expiryTimer=win.setTimeout(updateExpiry,Math.max(1,itinerary.valid_until*1000-Date.now()));
     }
-    win.setInterval(updateExpiry, 15000);
+    results.addEventListener('click',event=>{
+      if(itinerary&&event.target.closest('[data-requires-current]')&&itineraryExpired(itinerary)){
+        event.preventDefault();event.stopImmediatePropagation();updateExpiry();
+      }
+    },true);
     document.addEventListener('visibilitychange', updateExpiry);
     function clearMap() { if (mapLayer) mapLayer.remove(); mapLayer = null; }
     function invalidate(reset=true) {
+      win.clearTimeout(expiryTimer);
       if(reset)choice=0;
       version++; if (request) request.abort(); request = null;
       clearMap();clearResultMaps(); itinerary = null; results.replaceChildren(); status.textContent = ''; submit.disabled = false;
@@ -113,7 +205,10 @@
       let timedOut=false;const timeout=win.setTimeout(()=>{timedOut=true;controller.abort();},20000);
       try{
         const response=await win.fetch(url,{signal:controller.signal,cache:'no-store'});
-        if(!response.ok){const error=Error(`AYO API returned HTTP ${response.status}`);error.status=response.status;throw error;}
+        if(!response.ok){
+          const body=await response.json().catch(()=>null);
+          throw Object.assign(Error(`AYO API returned HTTP ${response.status}`),{status:response.status,code:body?.code});
+        }
         try{return await response.json();}catch(error){if(controller.signal.aborted)throw error;throw Object.assign(Error('Invalid API response'),{code:'invalid_response'});}
       }catch(error){if(timedOut&&!signal?.aborted)throw Object.assign(Error('Request timed out'),{code:'timeout'});throw error;}
       finally{win.clearTimeout(timeout);signal?.removeEventListener('abort',cancel);}
@@ -291,7 +386,7 @@
           'No se encontró una conexión programada dentro de los límites de búsqueda. Esto no significa que no haya servicio. Prueba otra parada o el planificador oficial.'), results); return;
       }
       win.dispatchEvent(new CustomEvent('ayo:journey-selected',{detail:data}));
-      const save=add('button',t('Save Journey','Guardar viaje'),results,'favorite-chip');save.type='button';save.onclick=()=>{try{win.AyoWorkspaces.saveJourney(data.origin,data.destination);status.textContent=t('Journey pair saved on this device.','Trayecto guardado en este dispositivo.');}catch(e){status.textContent=e.message;}};
+      const save=add('button',t('Save Journey','Guardar viaje'),results,'favorite-chip');save.type='button';save.dataset.requiresCurrent='true';save.onclick=()=>{try{win.AyoWorkspaces.saveJourney(data.origin,data.destination);status.textContent=t('Journey pair saved on this device.','Trayecto guardado en este dispositivo.');}catch(e){status.textContent=e.message;}};
       const firstBus=data.legs.find(l=>l.type==='bus');
       if(firstBus){const alert=add('button',t('Set Departure Alert','Crear aviso de salida'),results,'favorite-chip');alert.type='button';alert.dataset.requiresCurrent='true';alert.onclick=()=>{const bus=data.legs.find(l=>l.type==='bus');return win.AyoWorkspaces.open('alerts',{stop:bus?.from_stop||data.origin,departure:bus?{trip_id:bus.trip_id,service_date:bus.service_date,route_id:bus.route}:null});};}
       if(data.choices_available>1){const other=add('button',t('Other journey option','Otra opción de viaje'),results,'favorite-chip');other.type='button';other.onclick=()=>{choice=(data.selected_choice+1)%data.choices_available;form.requestSubmit();};}
@@ -300,10 +395,10 @@
       const walkingOnly = data.legs.every(leg=>leg.type==='walk');
       const transfers = walkingOnly ? t('Estimated walk only', 'Solo caminata estimada') : data.transfers ? `${data.transfers} ${data.transfers === 1 ? t('transfer', 'transbordo') : t('transfers', 'transbordos')}` : t('Direct journey', 'Viaje directo');
       add('p', `${data.duration_seconds===0&&!walkingOnly?t('Same published minute; travel duration unavailable','Mismo minuto publicado; duración no disponible'):duration(data.duration_seconds)} · ${transfers}${data.walking_estimated ? t(' · includes estimated walking time', ' · incluye caminata estimada') : ''}`, results, 'journey-summary');
-      add('p', `${walkingOnly?t('Estimated start','Inicio estimado'):t('Scheduled departure', 'Salida programada')}: ${timeLabel(data.departure, es)} · ${walkingOnly?t('Estimated arrival','Llegada estimada'):t('Arrival', 'Llegada')}: ${timeLabel(data.arrival, es)}`, results);
+      add('p', `${data.legs[0].type==='walk'?t('Estimated start','Inicio estimado'):t('Scheduled departure', 'Salida programada')}: ${timeLabel(data.departure, es)} · ${walkingOnly?t('Estimated arrival','Llegada estimada'):t('Arrival', 'Llegada')}: ${timeLabel(data.arrival, es)}`, results);
       if(walkingOnly)add('p',t('This is an estimated connection between the selected stops, not a verified pedestrian route or scheduled bus service.','Esta conexión entre las paradas es estimada; no es una ruta peatonal verificada ni servicio de autobús programado.'),results,'tiny-note');
-      else add('p', t(`${data.requested_departure_at?'From requested time':'At search time'}: about ${duration(data.initial_wait_seconds)} until departure from the selected origin stop. Travel duration includes transfers; getting to the first stop is not included.`,
-        `${data.requested_departure_at?'Desde la hora solicitada':'Al buscar'}: unos ${duration(data.initial_wait_seconds)} hasta la salida desde la parada elegida. La duración incluye transbordos; no incluye llegar a la primera parada.`), results, 'tiny-note');
+      else add('p', t(`${data.requested_departure_at?'From requested time':'At search time'}: about ${duration(data.initial_wait_seconds)} until the first leg from the selected origin stop. Travel duration includes transfers; getting to the first stop is not included.`,
+        `${data.requested_departure_at?'Desde la hora solicitada':'Al buscar'}: unos ${duration(data.initial_wait_seconds)} hasta iniciar el primer tramo desde la parada elegida. La duración incluye transbordos; no incluye llegar a la primera parada.`), results, 'tiny-note');
       const details=add('details','',results,'journey-result-card');const summary=add('summary','',details);add('strong',data.legs.filter(l=>l.type==='bus').map(l=>l.route_number||l.route).join(' → ')||t('Estimated walk','Caminata estimada'),summary);add('span',(walkingOnly?t('Estimated · ','Estimado · '):t('Scheduled · ','Programado · '))+duration(data.duration_seconds),summary);if(firstBus)add('p',(firstBus.headsign||t('Destination unavailable','Destino no disponible'))+' · '+firstBus.from_stop.name,summary);summary.setAttribute('aria-label',t('Journey directions','Indicaciones del viaje'));
       const sourceDetails=add('details','',details,'journey-data-info');add('summary',t('Data freshness','Actualización de datos'),sourceDetails);add('p',t('Schedule searched: ','Horario consultado: ')+(Number.isFinite(data.requested_at)?timeLabel(data.requested_at,es):t('Unavailable','No disponible')),sourceDetails);add('p',walkingOnly?t('Walking is estimated; no pedestrian path is verified.','La caminata es estimada; no se verifica la ruta peatonal.'):t('This planner uses scheduled GTFS service, not live arrival predictions.','Este planificador utiliza el horario GTFS, no predicciones de llegada en vivo.'),sourceDetails);
       const steps = add('ol', '', details, 'journey-steps'); let rides = 0;
@@ -355,13 +450,15 @@
       const a = from.selected(), b = to.selected();
       if (!a || !b) { status.textContent = t('Choose both locations from the suggestions before searching.', 'Elige ambos lugares de las sugerencias antes de buscar.'); (!a ? from : to).input.focus(); return; }
       if (a.stop_id === b.stop_id) { status.textContent = t('Choose different origin and destination stops.', 'Elige paradas distintas de origen y destino.'); return; }
-      let departure='';if(mode.value==='depart'){try{departure=chicagoDeparture(when.value);const delta=Date.parse(departure)-Date.now();if(delta<0||delta>31*86400000)throw Error('outside window');}catch{status.textContent=t('Choose a valid, unambiguous Milwaukee time within the next 31 days.','Elige una hora válida y no ambigua de Milwaukee dentro de los próximos 31 días.');return;}}
+      let departure='';if(mode.value==='depart'||mode.value==='tomorrow'){try{departure=chicagoDeparture(when.value);const delta=Date.parse(departure)-Date.now();if(delta<0||delta>31*86400000)throw Error('outside window');}catch{status.textContent=t('Choose a valid, unambiguous Milwaukee time within the next 31 days.','Elige una hora válida y no ambigua de Milwaukee dentro de los próximos 31 días.');return;}}
       if(!win.AyoWorkspaces?.activeFeature||win.AyoWorkspaces.activeFeature==='planner')mapSuppressed=false;
       invalidate(false); const token = version; request = new AbortController(); submit.disabled = true;
       status.textContent = t('Finding scheduled connections…', 'Buscando conexiones programadas…'); results.setAttribute('aria-busy', 'true');
       try {
         const data = await get(`/api/journeys?from=${encodeURIComponent(a.stop_id)}&to=${encodeURIComponent(b.stop_id)}&walking=${walking.checked?'1':'0'}&choice=${choice}${departure?'&depart_at='+encodeURIComponent(departure):''}`, request.signal);
         if (token !== version) return;
+        if(!validJourney(data,a.stop_id,b.stop_id,walking.checked,departure))throw Object.assign(Error('Invalid journey response'),{code:'invalid_response'});
+        if(data.legs.length&&itineraryExpired(data))throw Object.assign(Error('Itinerary expired'),{code:'journey_expired'});
         itinerary = data;rememberDestination(b); render(itinerary); updateExpiry(); status.textContent = data.legs.length ? (data.legs.every(l=>l.type==='walk')?t('Estimated walking connection only. Check the actual path before traveling.','Solo conexión a pie estimada. Comprueba el camino real antes de viajar.'):t('Scheduled journey found. Check service alerts before traveling.', 'Viaje programado encontrado. Consulta los avisos antes de viajar.')) : t('No journey found within the search limits.', 'No se encontró un viaje dentro de los límites.');
       } catch (error) {
         if (token !== version || error.name === 'AbortError') return;
@@ -371,7 +468,7 @@
       }
     });
   }
-  const exported = {journeyFailure,validPoint,mount, timeLabel, duration, walkingLink, searchFailure, itineraryExpired,chicagoDeparture};
+  const exported = {journeyFailure,validPoint,mount, timeLabel, duration, walkingLink, searchFailure, itineraryExpired,chicagoDeparture,chicagoTomorrow,validJourney};
   if (typeof module !== 'undefined' && module.exports) module.exports = exported;
   if (root.document) root.document.addEventListener('DOMContentLoaded', () => mount(root.document, root));
 })(typeof window !== 'undefined' ? window : globalThis);

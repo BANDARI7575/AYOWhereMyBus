@@ -14,7 +14,7 @@ from backend.paths import PROJECT_ROOT
 from backend.services.alert_service import snapshot as alert_snapshot
 from backend.services.community_service import CATEGORIES, NEARBY_BODY_LIMIT, nearby_stop_ids
 from flask import request, jsonify
-from backend.services.transit_engine import Schedule, TZ, ClosingConnection
+from backend.services.transit_engine import ClosingConnection, JOURNEY_FRESHNESS_SECONDS, JOURNEY_HORIZON_SECONDS, Schedule, TZ
 from backend.services.realtime_service import Realtime
 from datetime import datetime, timezone
 
@@ -197,6 +197,12 @@ def install(app):
         return jsonify(shapes=schedule.shape(route))
     @app.get('/api/journeys')
     def journeys():
+        if 'arrive_by' in request.args:
+            return jsonify(code='arrive_by_unsupported', message='Arrive By is not supported'),400
+        supported = {'from', 'to', 'walking', 'choice', 'depart_at'}
+        if request.args.keys() - supported or any(len(values) != 1 for _, values in request.args.lists()):
+            raise ValueError('Unexpected or conflicting journey parameters')
+        requested_at = time.time()
         origin,destination=request.args.get('from',''),request.args.get('to','')
         walking=request.args.get('walking','0')
         if walking not in ('0','1'):raise ValueError('Choose whether to include estimated walking connections')
@@ -204,32 +210,53 @@ def install(app):
         try:choice=int(request.args.get('choice','0'))
         except ValueError:raise ValueError('Invalid journey choice')
         if not 0<=choice<=2:raise ValueError('Invalid journey choice')
-        depart_at=request.args.get('depart_at','')
+        depart_at=request.args.get('depart_at')
         departure=None
-        if depart_at:
+        if depart_at is not None:
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:[0-5]\d)',depart_at):
+                raise ValueError('Invalid departure time')
             try:departure=datetime.fromisoformat(depart_at)
             except ValueError:raise ValueError('Invalid departure time')
-            if departure.tzinfo is None or not 0<=departure.timestamp()-time.time()<=31*86400:raise ValueError('Choose a timezone-aware departure within the next 31 days')
-        stamp=Path(schedule.database).stat()
-        key=(schedule.database,stamp.st_ino,stamp.st_mtime_ns,origin,destination,walking,depart_at,choice)
+            if departure.tzinfo is None or not 0<=departure.timestamp()-requested_at<=31*86400:raise ValueError('Choose a timezone-aware departure within the next 31 days')
+        try:
+            stamp=Path(schedule.database).stat()
+        except OSError:
+            return jsonify(code='timetable_unavailable', message='The timetable is unavailable'),503
+        search_at = departure or datetime.fromtimestamp(requested_at,TZ)
+        start_day = search_at.astimezone(TZ).strftime('%Y%m%d')
+        end_day = datetime.fromtimestamp(search_at.timestamp()+JOURNEY_HORIZON_SECONDS,TZ).strftime('%Y%m%d')
+        key=(schedule.database,stamp.st_ino,stamp.st_mtime_ns,origin,destination,walking,depart_at,choice,start_day,end_day)
         with _journey_cache_lock:
             cached=_journey_cache.get(key)
             if cached and time.monotonic()-cached[0]<20 and (cached[1].get('valid_until') is None or cached[1]['valid_until']>time.time()):
                 return jsonify(copy.deepcopy(cached[1]))
-        if not _journey_slots.acquire(blocking=False): return jsonify(message='Journey planner is busy. Try again shortly.'),503,{'Retry-After':'3'}
+        if not _journey_slots.acquire(blocking=False): return jsonify(code='planner_busy', message='Journey planner is busy. Try again shortly.'),503,{'Retry-After':'3'}
         try:
-            options={'allow_walks':walking=='1'}
+            options={'allow_walks':walking=='1', 'now':search_at}
             if choice:options['choice']=choice
-            if departure:options['now']=departure
             result=schedule.itinerary(origin,destination,**options)
+            if not any(leg['type']=='bus' for leg in result['legs']):
+                first, last = schedule.timetable_coverage()
+                if not first or not last or not first<=start_day<=last or (not result['legs'] and end_day>last):
+                    return jsonify(code='timetable_outside_coverage', message='The installed timetable does not cover the search window',
+                                   coverage_start=first, coverage_end=last),503
             if departure:
                 result['requested_departure_at']=int(departure.timestamp())
-                result['requested_at']=int(time.time())
-                if result.get('legs'):result['valid_until']=min(result['departure'],int(time.time())+300)
+                result['requested_at']=int(requested_at)
+                if result['legs']:
+                    latest = result['latest_start_at']
+                    fresh_until = int(requested_at)+JOURNEY_FRESHNESS_SECONDS
+                    result['valid_until'] = fresh_until if latest is None else min(latest,fresh_until)
+            if result['legs'] and result['valid_until'] <= time.time():
+                return jsonify(code='journey_expired', message='This itinerary can no longer be started. Search again.'),409
             with _journey_cache_lock:
                 if len(_journey_cache)>=32:_journey_cache.pop(next(iter(_journey_cache)))
                 _journey_cache[key]=(time.monotonic(),copy.deepcopy(result))
             return jsonify(result)
+        except TimeoutError:
+            return jsonify(code='journey_timeout', message='Journey search exceeded its time limit'),504
+        except (sqlite3.Error, OSError):
+            return jsonify(code='timetable_unavailable', message='The timetable is unavailable'),503
         finally:_journey_slots.release()
     @app.get('/api/journey-locations')
     def journey_locations():

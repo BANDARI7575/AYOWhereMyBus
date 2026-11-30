@@ -106,8 +106,7 @@ class OperationsTests(test_release.ApiTests):
     def test_journey_cache_avoids_duplicate_work_and_invalidates_on_index_change(self):
         from unittest.mock import patch
         from tests.backend.test_journey import NOW
-        original=self.engine.itinerary
-        with patch.object(self.engine,'itinerary',side_effect=lambda a,b,**options:original(a,b,NOW,**options)) as planner, patch('backend.release_api.time.time',return_value=NOW.timestamp()):
+        with patch.object(self.engine,'itinerary',wraps=self.engine.itinerary) as planner, patch('backend.release_api.time.time',return_value=NOW.timestamp()):
             self.assertEqual(self.client.get('/api/journeys?from=1&to=3').status_code,200)
             self.assertEqual(self.client.get('/api/journeys?from=1&to=3').status_code,200)
             self.assertEqual(planner.call_count,1)

@@ -35,6 +35,16 @@ async function run() {
           latestQuery = Object.fromEntries(u.searchParams);
           if (mode === 'journey-error') return route.fulfill({status:503,json:{message:'Unavailable'}});
           if (mode === 'walk') return json(walkingFixture);
+          if (mode === 'leading-walk') {
+            const start = await page.evaluate(() => Math.ceil(Date.now()/1000));
+            const platform = fixture.legs[0].to_stop;
+            const walk = {...walkingFixture.legs[1],from:'1',to:platform.stop_id,from_stop:fixture.origin,to_stop:platform,
+              departure:start,arrival:start+120};
+            const bus = {...fixture.legs[1],departure:start+240,arrival:start+840};
+            return json({...fixture,legs:[walk,bus],requested_at:start,departure:start,arrival:bus.arrival,
+              duration_seconds:840,initial_wait_seconds:0,transfers:0,walking_estimated:true,
+              latest_start_at:start+120,valid_until:start+120});
+          }
           if (mode === 'expired') return json({...fixture,valid_until:1});
           if (mode === 'no-route') return json({...fixture,status:'no_route',legs:[],arrival:null});
           if (mode === 'slow') await delay(700);
@@ -59,7 +69,7 @@ async function run() {
       await choose('planFrom','Wisconsin'); await choose('planTo','Airport');
       await page.locator('#planJourney').click();
       await page.locator('#journeyResults h3').waitFor();
-      assert.deepEqual(latestQuery,{from:'1',to:'3',walking:'1',choice:'0'});
+      assert.deepEqual(latestQuery,{from:'1',to:'3',walking:'0',choice:'0'});
       await page.locator('.journey-result-card>summary').click();
       const text = await page.locator('#journeyResults').innerText();
       for (const term of ['Wisconsin & 6th','Airport','25 min','1 transfer','Take Route 30','Board at','Get off at','Transfer at','12:10','12:35']) assert.ok(text.includes(term),term);
@@ -93,8 +103,15 @@ async function run() {
       assert.match(await page.locator('#journeyResults').innerText(), /estimated/);
       assert.match(await page.locator('#journeyResults').innerText(), /Tight scheduled connection/);checks++;
       assert.equal(await page.evaluate(()=>Object.values(window.state.map._layers).filter(x=>x instanceof L.Polyline).length), 2); checks++;
+      mode='leading-walk'; await page.locator('#planJourney').click();
+      await page.waitForFunction(()=>document.querySelector('#journeyResults').textContent.includes('Estimated start'));
+      assert.equal(await page.getByRole('button',{name:'Save Journey',exact:true}).isEnabled(),true);
+      await page.clock.fastForward(121000);
+      assert.match(await page.locator('.journey-freshness').innerText(),/expired/);
+      assert.equal(await page.getByRole('button',{name:'Save Journey',exact:true}).isDisabled(),true);checks++;
       mode='expired'; await page.locator('#planJourney').click();
-      await page.waitForFunction(()=>document.querySelector('.journey-freshness').textContent.includes('expired'));checks++;
+      await page.waitForFunction(()=>document.querySelector('#journeyStatus').textContent.includes('no longer be started'));
+      assert.equal(await page.locator('#journeyResults h3').count(),0);checks++;
       mode='no-route'; await page.locator('#planJourney').click();
       await page.waitForFunction(()=>document.querySelector('#journeyResults').textContent.includes('No journey found')); checks++;
       mode='journey-error'; await page.locator('#planJourney').click();

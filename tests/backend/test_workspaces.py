@@ -75,7 +75,7 @@ class WorkspaceTests(test_release.ApiTests):
         from datetime import timedelta
         when=datetime.now(TZ)+timedelta(days=1)
         future={'legs':[],'status':'no_route','requested_at':int(when.timestamp()),'valid_until':None}
-        with patch.object(self.engine,'itinerary',return_value=future) as itinerary:
+        with patch.object(self.engine,'itinerary',return_value=future) as itinerary, patch.object(self.engine,'timetable_coverage',return_value=('20200101','20991231')):
             response=self.client.get('/api/journeys',query_string={'from':'1','to':'3','depart_at':when.isoformat()})
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.json['requested_departure_at'],int(when.timestamp()))

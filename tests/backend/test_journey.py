@@ -73,16 +73,12 @@ class JourneyTests(test_release.ScheduleTests):
         return self.tmp.name + '/community.sqlite'
     def test_journey_api_preserves_schedule_contract(self):
         from backend.app import app
-        with patch.object(release_api, 'schedule', self.engine), patch.object(release_api, 'DB', self.database_path()), patch('backend.release_api.datetime') as clock:
-            clock.now.return_value = NOW
-            # itinerary supplies its own clock; pin the method at its boundary.
-            original = self.engine.itinerary
-            with patch.object(self.engine, 'itinerary', side_effect=lambda a,b,**options: original(a,b,NOW,**options)):
-                client = app.test_client()
-                response = client.get('/api/journeys?from=1&to=3')
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.json['legs'][0]['from_stop']['name'], 'Wisconsin & 6th')
-                self.assertEqual(client.get('/api/journeys?from=1&to=1').status_code, 400)
+        with patch.object(release_api, 'schedule', self.engine), patch.object(release_api, 'DB', self.database_path()), patch('backend.release_api.time.time', return_value=NOW.timestamp()):
+            client = app.test_client()
+            response = client.get('/api/journeys?from=1&to=3')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json['legs'][0]['from_stop']['name'], 'Wisconsin & 6th')
+            self.assertEqual(client.get('/api/journeys?from=1&to=1').status_code, 400)
 
     def test_running_api_capability_and_revision_are_observable(self):
         from backend.app import app
