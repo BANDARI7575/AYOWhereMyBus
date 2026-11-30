@@ -13,6 +13,7 @@ from pathlib import Path
 from backend.paths import PROJECT_ROOT
 from backend.services.alert_service import snapshot as alert_snapshot
 from backend.services.community_service import CATEGORIES, NEARBY_BODY_LIMIT, nearby_stop_ids
+from backend.services.moderation_service import install_admin, load_moderator_credentials, moderation_configured, moderator_identity
 from flask import request, jsonify
 from backend.services.transit_engine import ClosingConnection, JOURNEY_FRESHNESS_SECONDS, JOURNEY_HORIZON_SECONDS, Schedule, TZ
 from backend.services.realtime_service import Realtime
@@ -34,10 +35,6 @@ NEARBY_REPORTS_QUERY = """
     WHERE r.stop_id = selected.value AND r.state = 'approved' AND r.expires > ? AND r.created > ? AND r.created <= ?
     ORDER BY r.created DESC, r.id DESC
 """
-
-def authorized_moderator():
-    from backend.services.moderation_service import moderator_identity
-    return moderator_identity() is not None
 
 def db():
     Path(DB).parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -78,15 +75,12 @@ def install(app):
     from backend.services.walking_service import install_walking
     install_walking(app, schedule, db)
     production=os.getenv('AYO_ENV')=='production'
+    load_moderator_credentials(production=production)
     if production:
-        for name in (['PRIVACY_KEY'] if os.getenv('MODERATOR_TOKENS') else ['MODERATOR_TOKEN','PRIVACY_KEY']):
-            if len(os.getenv(name,''))<32 or 'replace-with' in os.getenv(name,''):
-                raise RuntimeError(name+' must be a production secret of at least 32 characters')
+        if len(os.getenv('PRIVACY_KEY',''))<32 or 'replace-with' in os.getenv('PRIVACY_KEY',''):
+            raise RuntimeError('PRIVACY_KEY must be a production secret of at least 32 characters')
         app.config['TRUSTED_HOSTS'] = [h.strip() for h in os.environ['ALLOWED_HOSTS'].split(',') if h.strip()]
         if not app.config['TRUSTED_HOSTS']: raise RuntimeError('ALLOWED_HOSTS must not be empty')
-    if os.getenv('MODERATOR_TOKENS'):
-        tokens=json.loads(os.environ['MODERATOR_TOKENS'])
-        if not isinstance(tokens,dict) or not tokens or any(not re.fullmatch('[A-Za-z0-9_-]{1,40}',n) or not isinstance(v,str) or len(v)<32 for n,v in tokens.items()):raise RuntimeError('Invalid named moderator credentials')
     if production:
         if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',os.getenv('SUPPORT_EMAIL','')):raise RuntimeError('SUPPORT_EMAIL must be the real public operator contact')
         if os.getenv('RETENTION_APPROVED')!='1':raise RuntimeError('Approve the retention policy and set RETENTION_APPROVED=1')
@@ -174,7 +168,7 @@ def install(app):
             worker_ok=bool(worker and -60<=time.time()-worker[0]<=90)
             ok=active and (not production or worker_ok)
             return jsonify(background_worker_healthy=worker_ok,status='ready' if ok else 'not_ready',schedule_active_today=active,
-                           moderation_configured=bool(os.getenv('MODERATOR_TOKEN') or os.getenv('MODERATOR_TOKENS')),source_revision=app.config['AYO_SOURCE_REVISION']),200 if ok else 503
+                           moderation_configured=moderation_configured(),source_revision=app.config['AYO_SOURCE_REVISION']),200 if ok else 503
         except (sqlite3.Error,OSError,ValueError):
             return jsonify(status='not_ready',message='Schedule or persistent storage unavailable'),503
     @app.get('/api/stops/search')
@@ -281,7 +275,7 @@ def install(app):
     def status():
         with schedule.connect() as c:
             coverage=c.execute('SELECT MIN(date),MAX(date) FROM calendar_dates').fetchone()
-        return jsonify(schedule_start=coverage[0],schedule_end=coverage[1],schedule_active_today=bool(schedule.services(datetime.now(TZ).date())),timezone=str(TZ),moderation_configured=bool(os.getenv('MODERATOR_TOKEN') or os.getenv('MODERATOR_TOKENS')),support_email=os.getenv('SUPPORT_EMAIL') or None)
+        return jsonify(schedule_start=coverage[0],schedule_end=coverage[1],schedule_active_today=bool(schedule.services(datetime.now(TZ).date())),timezone=str(TZ),moderation_configured=moderation_configured(),support_email=os.getenv('SUPPORT_EMAIL') or None)
     @app.get('/api/community/config')
     def community_config():
         from backend.services.community_service import CATEGORIES
@@ -331,7 +325,8 @@ def install(app):
         response=jsonify(status='ok'); response.set_cookie('ayo_voter',voter,max_age=2592000,httponly=True,samesite='Strict',secure=request.is_secure); return response
     @app.post('/api/moderation/reports/<int:report_id>')
     def moderate(report_id):
-        if not authorized_moderator(): return jsonify(message='Unauthorized'),401
+        actor=moderator_identity()
+        if actor is None: return jsonify(message='Unauthorized'),401
         data=request.get_json(silent=True) or {}
         state=data.get('state')
         reason=data.get('reason','reviewed')
@@ -341,19 +336,17 @@ def install(app):
             n=c.execute('UPDATE reports SET state=? WHERE id=? AND (expires>? OR ?=\'rejected\')',(state,report_id,time.time(),state)).rowcount
             if n:
                 c.execute('DELETE FROM report_flags WHERE report_id=?',(report_id,))
-                from backend.services.moderation_service import moderator_identity
-                c.execute('INSERT INTO moderation_audit(report_id,state,at,actor,reason) VALUES(?,?,?,?,?)',(report_id,state,int(time.time()),moderator_identity(),reason))
+                c.execute('INSERT INTO moderation_audit(report_id,state,at,actor,reason) VALUES(?,?,?,?,?)',(report_id,state,int(time.time()),actor,reason))
         return jsonify(updated=n)
     @app.get('/api/moderation/reports')
     def queue():
-        if not authorized_moderator(): return jsonify(message='Unauthorized'),401
+        if moderator_identity() is None: return jsonify(message='Unauthorized'),401
         with db() as c: rows=c.execute("SELECT * FROM reports WHERE state='pending' AND expires>? ORDER BY created LIMIT 100",(time.time(),)).fetchall()
         return jsonify(reports=[dict(r) for r in rows])
     from backend.services.feature_service import install_features
     install_features(app,lambda:schedule,realtime,db,_journey_slots)
     from backend.services.push_service import install_push
     install_push(app,db,lambda:schedule)
-    from backend.services.moderation_service import install_admin
     install_admin(app,db,_privacy_key)
     @app.get('/sw.js')
     def worker(): return app.send_static_file('sw.js'),200,{'Cache-Control':'no-cache','Service-Worker-Allowed':'/'}

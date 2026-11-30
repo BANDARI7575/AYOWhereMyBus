@@ -19,7 +19,7 @@ class OperationsTests(test_release.ApiTests):
         with release_api.db() as c:c.execute("INSERT INTO reports(id,stop_id,text,state,created,expires) VALUES(100,'1','Test observation only.','approved',?,?)",(int(time.time()),int(time.time())+3600))
     def test_named_review_reason_and_private_audit(self):
         token='named-reviewer-secret-with-32-plus-characters'
-        with patch.dict(os.environ,{'MODERATOR_TOKENS':json.dumps({'reviewer_a':token}),'MODERATOR_TOKEN':''}):
+        with patch.dict(os.environ,{'MODERATOR_TOKENS':json.dumps({'reviewer_a':token})}, clear=True):
             r=self.client.post('/api/winter/reports',json={'stop_id':'1','text':'Different isolated observation.'})
             headers={'Authorization':'Bearer '+token}
             queue=self.client.get('/api/moderation/queue',headers=headers).json

@@ -22,7 +22,8 @@ For manual building, export matching `GTFS_DIR` and a NEW `SCHEDULE_DB`, then `p
 | --- | --- |
 | AYO_ENV | `production` |
 | ALLOWED_HOSTS | Exact real hosts, no scheme; no wildcard |
-| MODERATOR_TOKENS | JSON map of named reviewers to distinct cryptographically random secrets of at least 32 characters. Rotate individually. Legacy MODERATOR_TOKEN is supported only when named configuration is absent. |
+| MODERATOR_TOKENS | Recommended. Nonempty JSON object of reviewer names and distinct production bearer tokens. Unset `MODERATOR_TOKEN` and `MODERATOR_NAME` when using this mode. |
+| MODERATOR_TOKEN / MODERATOR_NAME | Shared-token alternative. Unset `MODERATOR_TOKENS`. The optional shared audit name defaults to `operator`. |
 | PRIVACY_KEY | Separate stable random secret, at least 32 characters; keyed short-lived abuse identifiers |
 | SUPPORT_EMAIL | Real staffed operator address; displayed in privacy contact |
 | RETENTION_APPROVED | `1` only after policy/owner approval; required for full production |
@@ -55,9 +56,34 @@ Keep Gunicorn unpublished and limit access to its Docker networks to the service
 
 ## 5. Moderator operation and abuse
 
+Configure exactly one mode. Use distinct names with 1–40 ASCII letters,
+digits, underscores or hyphens. The audit name `system` is reserved for
+automatic actions. Production tokens must be at least 32 printable ASCII
+characters with no whitespace. Generate a separate high-entropy value per
+reviewer, for example `openssl rand -hex 32`, using a protected terminal and
+import the output directly into the secret manager. Keep tokens out of Git,
+shell history, URLs, transcripts, and shared logs.
+
+Production refuses startup if credentials are missing, blank, use known
+placeholders, or contain malformed, duplicate or conflicting settings. Remove
+unused variables entirely. An empty variable is an invalid configuration.
+Startup errors do not include credential values or reviewer names. Invalid
+request credentials receive a generic unauthorized response.
+
 Use `python scripts/ops/moderate.py --url https://APP_HOST queue --state pending`. Token is prompted, or injected via protected `AYO_ADMIN_TOKEN`; never an argument. Additional commands: `queue --state held`, `queue --state flagged`, `queue --after LAST_ID`, `summary`, `audit`, and `review REPORT_ID approved --reason reviewed` / `review REPORT_ID rejected --reason spam`. Reasons also include personal_info, unsafe, incorrect, other and resolved. TLS is required; loopback HTTP requires explicit `--allow-local-http` for isolated QA only.
 
-Named reviewers review text, reject personal information, threats, spam and misleading content, and escalate urgent abuse according to the staffed policy. Three distinct daily peer flags hide a report for review, not proof of abuse. Daily HMAC/cookie limits are deterrents, not verified identities; monitor evasion and shared-IP effects. Pending, held, rejected and expired reports never appear publicly. Approval cannot extend 24-hour expiry. Review actions record actor, reason and time. Review held/flagged queues and oldest-pending age at the assigned cadence. Remove a compromised reviewer's secret and restart, verify access denied, preserve protected audit evidence. Protect tokens from shell history, terminal capture and shared logs.
+Named reviewers review text, reject personal information, threats, spam and misleading content, and escalate urgent abuse according to the staffed policy. Three distinct daily peer flags hide a report for review, not proof of abuse. Daily HMAC/cookie limits are deterrents, not verified identities; monitor evasion and shared-IP effects. Pending, held, rejected and expired reports never appear publicly. Approval cannot extend 24-hour expiry. Review actions record actor, reason and time. Review held/flagged queues and oldest-pending age at the assigned cadence.
+
+To rotate a named token, update that reviewer's value in the protected map
+while retaining the audit name. To revoke access, remove the reviewer and
+ensure at least one valid reviewer remains. For a shared token, coordinate
+replacement with every authorized holder. Recreate the app container to load
+updated environment values, then verify over the approved HTTPS origin that
+the replacement can read the queue, the former token and an unauthenticated
+request receive HTTP 401, and an authorized action on an isolated fixture
+records the expected reviewer. Keep audit evidence protected. Shared-token
+actions identify the configured shared name, so use named tokens for individual
+attribution.
 
 ## 6. Backups, retention and recovery
 

@@ -286,6 +286,23 @@ leave native production behavior, reachability and risk acceptance open.
 working directory, environment and storage restrictions stay unchanged. Installing
 or restarting system services requires operator action.
 
+### Moderator authentication preflight
+
+Set either a nonempty `MODERATOR_TOKENS` JSON object with distinct named
+credentials or a single `MODERATOR_TOKEN` in the protected environment.
+Put only the selected mode's variables in the protected `AYO_ENV_FILE`.
+Production Compose does not inject defaults for the unused variables. Omit
+those entries entirely instead of assigning an empty string. Startup rejects missing,
+malformed, blank, placeholder and conflicting moderator settings before
+starting Gunicorn. Use [the runbook](RUNBOOK.md#5-moderator-operation-and-abuse)
+for generation, storage and rotation.
+
+On the approved production host, confirm moderator CLI access through the
+selected TLS ingress, and confirm unauthorized, incorrect and revoked tokens
+receive HTTP 401. Verify expected audit attribution in an isolated store and
+that proxy and app logs omit Authorization headers. Preserve real rider data
+during verification.
+
 ## Release, verification and rollback
 
 `bash deploy/release.sh` and `bash deploy/rollback.sh` remain dry runs without

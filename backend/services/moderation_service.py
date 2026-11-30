@@ -4,26 +4,76 @@ import hmac
 import json
 import os
 import re
-import secrets
 import time
-from flask import g, jsonify, request
+from flask import current_app, jsonify, request
 
 REASONS={'spam','personal_info','unsafe','incorrect','other'}
+PLACEHOLDERS = {
+    'change-me', 'changeme', 'generate-a-random-32-byte-secret',
+    'placeholder', 'replace-me', 'your-token-here',
+}
+
+def _distinct_json_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate moderator identity')
+        result[key] = value
+    return result
+
+
+def load_moderator_credentials(*, production):
+    named = os.getenv('MODERATOR_TOKENS')
+    shared = os.getenv('MODERATOR_TOKEN')
+    shared_name = os.getenv('MODERATOR_NAME')
+    if named is not None:
+        if shared is not None or shared_name is not None:
+            raise RuntimeError('MODERATOR_TOKENS cannot be combined with MODERATOR_TOKEN or MODERATOR_NAME')
+        try:
+            tokens = json.loads(named, object_pairs_hook=_distinct_json_keys)
+        except (ValueError, RecursionError):
+            raise RuntimeError('MODERATOR_TOKENS must be a valid JSON object with unique identities') from None
+        if not isinstance(tokens, dict) or not tokens:
+            raise RuntimeError('MODERATOR_TOKENS must contain at least one named credential')
+    elif shared is not None:
+        tokens = {'operator' if shared_name is None else shared_name: shared}
+    elif production or shared_name is not None:
+        raise RuntimeError('Configure MODERATOR_TOKENS or MODERATOR_TOKEN')
+    else:
+        return {}
+
+    minimum = 32 if production or named is not None else 1
+    for name, token in tokens.items():
+        if name == 'system' or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', name):
+            raise RuntimeError('Invalid moderator identity')
+        if not isinstance(token, str) or len(token) < minimum or not re.fullmatch(r'[!-~]+', token):
+            raise RuntimeError('Invalid moderator credential')
+        normalized = token.lower().replace('_', '-')
+        if 'replace-with' in normalized or normalized in PLACEHOLDERS:
+            raise RuntimeError('Invalid moderator credential')
+    if len(set(tokens.values())) != len(tokens):
+        raise RuntimeError('Moderator credentials must be distinct')
+    return tokens
+
+
+def _request_credentials():
+    try:
+        return load_moderator_credentials(production=current_app.config.get('AYO_PRODUCTION', False))
+    except RuntimeError:
+        return {}
+
+
+def moderation_configured():
+    return bool(_request_credentials())
+
 
 def moderator_identity():
-    tokens={}
-    raw=os.getenv('MODERATOR_TOKENS','')
-    if raw:
-        try: tokens=json.loads(raw)
-        except ValueError: return None
-    if not raw and os.getenv('MODERATOR_TOKEN'):
-        tokens[os.getenv('MODERATOR_NAME','operator')]=os.environ['MODERATOR_TOKEN']
-    supplied=request.headers.get('Authorization','').encode()
-    if not isinstance(tokens,dict): return None
-    for name, token in tokens.items():
-        if isinstance(name,str) and re.fullmatch('[A-Za-z0-9_-]{1,40}',name) and isinstance(token,str) and token:
-            if hmac.compare_digest(supplied,('Bearer '+token).encode()): return name
-    return None
+    supplied = request.headers.get('Authorization', '').encode()
+    actor = None
+    for name, token in _request_credentials().items():
+        if hmac.compare_digest(supplied, ('Bearer ' + token).encode()):
+            actor = name
+    return actor
 
 def install_admin(app,db,privacy_key):
     @app.get('/api/moderation/queue')
