@@ -127,7 +127,7 @@ Local targeted checks use `npm run test:routing` for actual Cass/Jackson platfor
 
 ## Six feature workspaces and paid voice boundary
 
-The workspace release is documented in archive/FEATURE_WORKSPACES_RELEASE.md. One Leaflet map and the existing planner are moved and restored inside an accessible dialog. The current v36 shell includes application scripts under /static/js/. Public discovery endpoints include `/api/explore/stops` (explicit radii, 50-item pages with total and next cursor), `/api/explore/stops/ID` and `/api/explore/routes`. `/api/agent/tools` accepts seven allowlisted rider tools. The planner can use consented address search when Geoapify is configured, then requires selection of an official stop. The rider can select among up to three bounded-search candidates. Preserve the existing transfer and detour policies.
+The workspace release is documented in archive/FEATURE_WORKSPACES_RELEASE.md. One Leaflet map and the existing planner are moved and restored inside an accessible dialog. The current v37 shell includes application scripts under /static/js/. Public discovery endpoints include `/api/explore/stops` (explicit radii, 50-item pages with total and next cursor), `/api/explore/stops/ID` and `/api/explore/routes`. `/api/agent/tools` accepts seven allowlisted rider tools. The planner can use consented address search when Geoapify is configured, then requires selection of an official stop. The rider can select among up to three bounded-search candidates. Preserve the existing transfer and detour policies.
 
 OpenAI Realtime WebRTC uses a server-mediated SDP boundary at `/api/agent/session`; the private API key never leaves the backend. This was tested with mocked provider responses only. Default `AYO_REALTIME_ENABLED=0` and `AYO_VOICE_SPEND_APPROVED=0`. Do not enable these merely because a key exists. Live paid voice additionally requires a trusted server `app.config['AYO_VOICE_AUTHENTICATE']` callable returning an authenticated account identity, a valid OpenAI account/model/billing setup, provider-level spending restrictions, server-side session supervision and actual device/provider acceptance. Never derive identity from an untrusted user-supplied header. No authentication account service is provisioned here.
 
@@ -137,6 +137,32 @@ No audio/transcripts are stored by this application server; provider retention/p
 
 QA additions: `npm run test:workspaces`, `test:workspace-failures`, `test:weather`, `test:controls`, plus `test:workspaces-live` for actual current feeds/schedules. Set one `AYO_TEST_URL` for every suite; install pinned npm dev tools and Playwright Chromium/WebKit on the chosen Linux runner. CI configuration is prepared, not remotely executed without an approved push. Generate and verify a new source artifact after any approved source change; do not reuse an older receipt.
 
+
+## Location privacy acceptance
+
+On the approved HTTPS origin, check the English and Spanish disclosures on
+physical devices. Use synthetic or public locations. Exercise a fresh GPS
+permission prompt, a return to Home with permission granted, and manual
+selection after denial. Confirm Google Maps and Apple Maps receive the
+disclosed endpoints only after activation, including the native Apple Maps
+handoff on supported devices. Confirm Geoapify requests follow explicit
+consent and that browser weather requests carry rounded coordinates.
+
+Upgrade an installed app from v36 to v37, confirm the updated offline notice
+in both languages, and verify saved stops, routes and journeys survive.
+Review hosting, ingress, application and error logs for precise coordinates,
+address queries and provider credentials using synthetic markers. Verify the
+deployed community retention schedule separately from the public expiry test.
+
+### Deferred test cleanup
+
+For Step 1F or 1G, explicitly close the temporary SQLite connection created
+by `ModeratorStartupTests.test_production_launcher_validates_and_redacts_configuration`
+in `tests/backend/test_moderator_auth.py`. Python allocation tracing in both
+full unittest discovery and the isolated test identified this fixture as the
+source of the unclosed-connection warning. The SQLite transaction context
+commits or rolls back without closing its connection. The warning is from
+test cleanup. It remains visible until the fixture is corrected.
 
 ## Repository paths and local device testing
 

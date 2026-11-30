@@ -64,7 +64,25 @@ async function updateArrivals(){
 window.AyoRiderTools.refresh=updateArrivals;
 await updateArrivals();
 const stops=await api('/api/stops/search?q='+encodeURIComponent(id));if(version!==stopVersion)return;const s=stops.stops.find(x=>x.stop_id===id);
-if(s){selectedName.textContent=s.stop_name+' · '+t('Stop ','Parada ')+id;const a=node('a',t('Walking directions (external map)','Cómo llegar a pie (mapa externo)'),detail);a.href=`https://www.google.com/maps/dir/?api=1&destination=${Number(s.stop_lat)},${Number(s.stop_lon)}&travelmode=walking`;a.target='_blank';a.rel='noopener noreferrer';a.className='official-link';if(window.state?.map&&window.L){if(selectedMarker)selectedMarker.remove();selectedMarker=L.circleMarker([Number(s.stop_lat),Number(s.stop_lon)]).addTo(state.map).bindPopup(node('span',s.stop_name));}}
+if(s){
+ selectedName.textContent=s.stop_name+' · '+t('Stop ','Parada ')+id;
+ const note=node('p',t(
+  'Opening this link sends Google Maps the stop’s coordinates.',
+  'Al abrir este enlace, se envían a Google Maps las coordenadas de la parada.'
+ ),detail);
+ note.id='rider-walk-disclosure';
+ note.className='tiny-note';
+ const link=node('a',t('Walking directions on Google Maps','Indicaciones a pie en Google Maps'),detail);
+ link.setAttribute('aria-describedby',note.id);
+ link.href=`https://www.google.com/maps/dir/?api=1&destination=${Number(s.stop_lat)},${Number(s.stop_lon)}&travelmode=walking`;
+ link.target='_blank';
+ link.rel='noopener noreferrer';
+ link.className='official-link';
+ if(window.state?.map&&window.L){
+  if(selectedMarker)selectedMarker.remove();
+  selectedMarker=L.circleMarker([Number(s.stop_lat),Number(s.stop_lon)]).addTo(state.map).bindPopup(node('span',s.stop_name));
+ }
+}
 }
 window.AyoRiderTools={get selectedStopId(){return selectedStop;},refresh:null,invalidate(){const box=el('selectedArrivals');if(box)box.replaceChildren(node('p',t('Current arrivals unavailable. Reconnect to refresh.','Llegadas actuales no disponibles. Conéctate para actualizar.')));}};
 

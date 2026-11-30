@@ -100,6 +100,13 @@ async function run() {
       mode='walk'; await page.locator('#allowEstimatedWalking').check(); await page.locator('#planJourney').click();
       await page.waitForFunction(()=>document.querySelector('#journeyResults').textContent.includes('Walking connection:'));
       await page.locator('.journey-result-card>summary').click();assert.match(await page.locator('#journeyResults').innerText(), /36 ft straight-line distance/);
+      const walkingConnection=page.getByRole('link',{name:'Check walking directions on Google Maps',exact:true});
+      const description=await walkingConnection.getAttribute('aria-describedby');
+      assert.equal(await page.locator('#'+description).innerText(),'Opening this link sends both stops’ coordinates to Google Maps.');
+      const walkingURL=new URL(await walkingConnection.getAttribute('href'));
+      const leg=walkingFixture.legs.find(item=>item.type==='walk');
+      assert.equal(walkingURL.searchParams.get('origin'),`${leg.from_stop.latitude},${leg.from_stop.longitude}`);
+      assert.equal(walkingURL.searchParams.get('destination'),`${leg.to_stop.latitude},${leg.to_stop.longitude}`);
       assert.match(await page.locator('#journeyResults').innerText(), /estimated/);
       assert.match(await page.locator('#journeyResults').innerText(), /Tight scheduled connection/);checks++;
       assert.equal(await page.evaluate(()=>Object.values(window.state.map._layers).filter(x=>x instanceof L.Polyline).length), 2); checks++;

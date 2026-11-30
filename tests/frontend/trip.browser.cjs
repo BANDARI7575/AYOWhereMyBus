@@ -24,4 +24,51 @@ assert.deepEqual(await page.evaluate(()=>sharedPlaceQueries),[]);
 await page.locator('.journey-place-search').last().click();
 await page.waitForFunction(()=>sharedPlaceQueries.length===1);
 assert.deepEqual(await page.evaluate(()=>sharedPlaceQueries),['Mayfair']);await page.locator('#planTo-list [role=option]').first().waitFor();await page.locator('#planTo-list [role=option]').first().click();await page.waitForFunction(()=>document.querySelector('#planTo-list [role=option]')?.textContent.includes('Stop')||document.querySelector('#planTo-list [role=option]')?.textContent.includes('Parada'));await page.locator('#planTo-list [role=option]').last().click();assert.match(await page.locator('#planTo').inputValue(),/Verified place/);assert.equal(await page.evaluate(()=>gpsCalls),0);
+if (width === 390) {
+ const navigations = [];
+ await context.route('https://www.google.com/maps/dir/**', route => {
+  assert.equal(route.request().headers().referer, undefined);
+  navigations.push(new URL(route.request().url()));
+  return route.fulfill({contentType:'text/html', body:'<title>Isolated navigation fixture</title>'});
+ });
+ const gps = {latitude:43.003741,longitude:-88.004292};
+ await page.evaluate(point => {
+  state.selectedLocation = null;
+  Object.defineProperty(navigator,'geolocation',{configurable:true,value:{
+   getCurrentPosition(ok){gpsCalls++;ok({coords:{...point,accuracy:10}});}
+  }});
+ },gps);
+ for (const [source, point] of [['gps',gps],['address',{latitude:43.02,longitude:-88}]]) {
+  await page.locator('#planFrom').fill(source === 'gps' ? '' : 'Synthetic address');
+  if (source === 'gps') await page.locator('.journey-locate').first().click();
+  else {
+   const before = await page.evaluate(()=>sharedPlaceQueries.length);
+   await page.clock.runFor(350);
+   assert.equal(await page.evaluate(()=>sharedPlaceQueries.length),before);
+   await page.locator('.journey-place-search').first().click();
+   await page.locator('#planFrom-list [role=option]').filter({hasText:'Verified place'}).click();
+  }
+  await page.locator('#planFrom-list [role=option]').filter({hasText:fixture.origin.name}).click();
+  await page.locator('#planJourney').click();
+  await page.locator('.journey-result-card>summary').click();
+  const link = page.getByRole('link',{name:t('Walk to Bus Stop','Caminar a la parada'),exact:true});
+  const disclosure = page.locator('#journey-boarding-disclosure');
+  assert.equal(await disclosure.isVisible(),true);
+  assert.equal(await link.getAttribute('aria-describedby'),'journey-boarding-disclosure');
+  assert.equal(await link.evaluate(el=>el.previousElementSibling.id),'journey-boarding-disclosure');
+  assert.match(await disclosure.innerText(),es?/Google Maps.*coordenadas exactas.*GPS, dirección.*parada de subida/:/Google Maps.*precise coordinates.*GPS, address.*boarding stop/);
+  assert.equal(navigations.length,source === 'gps' ? 0 : 1);
+  const popupPromise = context.waitForEvent('page');
+  await link.click();
+  const popup = await popupPromise;
+  await popup.waitForLoadState('domcontentloaded');
+  assert.equal(navigations.length,source === 'gps' ? 1 : 2);
+  const url = navigations.at(-1);
+  assert.equal(url.searchParams.get('origin'),`${point.latitude},${point.longitude}`);
+  const boarding = fixture.legs.find(leg=>leg.type==='bus').from_stop;
+  assert.equal(url.searchParams.get('destination'),`${boarding.latitude},${boarding.longitude}`);
+  await popup.close();
+ }
+ assert.equal(await page.evaluate(()=>gpsCalls),1);
+}
 const axe=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();assert.deepEqual(axe.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>n.target)})),[]);assert.deepEqual(errors,[]);if(width===390&&lang==='en')await page.screenshot({path:`/private/tmp/ayo-trip-${engine}.png`});console.log('PASS Trip',engine,lang,width,'stable typing, verified selections, Home reuse, swap, time/unsupported deadline, walks, details/map and accessibility');await context.close();}}finally{await browser.close();}}})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -92,6 +92,12 @@ async function only(page,id){assert.equal(await page.locator('[data-home-screen]
  const gps={latitude:43.003741,longitude:-88.004292};
  const privacy=await setup(browser,{gps});
  const p=privacy.page;
+ const externalNavigations=[];
+ await privacy.context.route(/^https:\/\/(maps\.apple\.com|www\.google\.com\/maps)\//,r=>{
+  assert.equal(r.request().headers().referer,undefined);
+  externalNavigations.push(new URL(r.request().url()));
+  return r.fulfill({contentType:'text/html',body:'<title>Isolated map fixture</title>'});
+ });
  await p.waitForFunction(()=>document.querySelector('#weatherWidget').dataset.availability==='current');
  assert.deepEqual(privacy.weatherPoints,[['43.04','-87.91']]);
  const selectedWeather=p.waitForResponse(r=>new URL(r.url()).hostname==='api.open-meteo.com');
@@ -108,9 +114,36 @@ async function only(page,id){assert.equal(await page.locator('[data-home-screen]
  await p.locator('.home-stop-open').first().click();
  await p.getByRole('button',{name:'Walk to This Stop',exact:true}).click();
  assert.deepEqual(privacy.walkingRequests,[]);
+ assert.deepEqual(externalNavigations,[]);
+ const link=p.locator('#homeWalkLinks').getByRole('link',{name:'Apple Maps'});
+ assert.equal(await link.getAttribute('aria-describedby'),'home-walk-disclosure');
+ assert.match(await p.locator('#home-walk-disclosure').innerText(),/Apple Maps or Google Maps.*precise coordinates/);
+ const appleURL=new URL(await link.getAttribute('href'));
+ assert.equal(appleURL.hostname,'maps.apple.com');
+ assert.equal(appleURL.searchParams.get('saddr'),`${gps.latitude},${gps.longitude}`);
+ assert.equal(appleURL.searchParams.get('daddr'),`${privacy.stops[0].latitude},${privacy.stops[0].longitude}`);
+ // Playwright's macOS WebKit does not expose the Apple Maps app handoff as a popup.
+ if(engine==='chromium'){
+  const popupPromise=privacy.context.waitForEvent('page');
+  await link.click();
+  const popup=await popupPromise;
+  await popup.waitForLoadState('domcontentloaded');
+  assert.deepEqual(externalNavigations.map(url=>url.href),[appleURL.href]);
+  await popup.close();
+ }
+ const navigationCount=externalNavigations.length;
  await p.getByRole('button',{name:'Share location and show walking route',exact:true}).click();
  await p.getByRole('region',{name:'Walking route map'}).waitFor();
  assert.deepEqual(privacy.walkingRequests,[{...gps,stop_id:'1',consent:true}]);
+ await p.locator('#homeLegacyTools > summary').click();
+ const stopOnly=p.getByRole('link',{name:'Walking directions on Google Maps',exact:true});
+ await stopOnly.waitFor();
+ assert.equal(await stopOnly.getAttribute('aria-describedby'),'rider-walk-disclosure');
+ assert.equal(await p.locator('#rider-walk-disclosure').isVisible(),true);
+ const stopOnlyURL=new URL(await stopOnly.getAttribute('href'));
+ assert.equal(stopOnlyURL.searchParams.get('origin'),null);
+ assert.equal(stopOnlyURL.searchParams.get('destination'),'43,-88');
+ assert.equal(externalNavigations.length,navigationCount);
  assert.deepEqual(privacy.errors,[]);
  await privacy.close();
  console.log('PASS Home',engine,'rounded initial, selected and periodic weather, precise nearby GPS and explicit walking consent');

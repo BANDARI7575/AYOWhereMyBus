@@ -425,11 +425,27 @@
           add('p', t(`Approximately ${units.distance(leg.meters, es ? 'es' : 'en')} straight-line distance · ${duration(leg.duration_seconds)} estimated. No walking path or accessibility has been verified.`,
             `Unos ${units.distance(leg.meters, es ? 'es' : 'en')} en línea recta · ${duration(leg.duration_seconds)} estimados. No se verifica la ruta ni la accesibilidad.`), li);
           add('p', `${t('Estimated connection time', 'Horario estimado de conexión')}: ${timeLabel(leg.departure, es)} → ${timeLabel(leg.arrival, es)}`, li);
-          const link = add('a', t('Check walking directions with an external map', 'Consulta indicaciones a pie en un mapa externo'), li);
+          const note = add('p', t('Opening this link sends both stops’ coordinates to Google Maps.', 'Al abrir este enlace, se envían a Google Maps las coordenadas de ambas paradas.'), li, 'tiny-note');
+          note.id = 'journey-walk-disclosure-' + index;
+          const link = add('a', t('Check walking directions on Google Maps', 'Consultar indicaciones a pie en Google Maps'), li);
+          link.setAttribute('aria-describedby', note.id);
           link.href = walkingLink(leg); link.target = '_blank'; link.rel = 'noopener noreferrer';
         }
       }
-      const boarding=data.legs.find(leg=>leg.type==='bus')?.from_stop;if(boarding&&validPoint(boarding)){const start=from.selected()?.access_point||data.origin;const walk=add('a',t('Walk to Bus Stop','Caminar a la parada'),details,'journey-walk-action');walk.href=walkingLink({from_stop:start,to_stop:boarding});walk.target='_blank';walk.rel='noopener noreferrer';}
+      const boarding = data.legs.find(leg => leg.type === 'bus')?.from_stop;
+      if (boarding && validPoint(boarding)) {
+        const start = from.selected()?.access_point || data.origin;
+        const note = add('p', t(
+          'Opening this link sends Google Maps the precise coordinates of your selected start (GPS, address or stop) and the boarding stop.',
+          'Al abrir este enlace, se envían a Google Maps las coordenadas exactas del origen elegido (GPS, dirección o parada) y de la parada de subida.'
+        ), details, 'tiny-note');
+        note.id = 'journey-boarding-disclosure';
+        const walk = add('a', t('Walk to Bus Stop', 'Caminar a la parada'), details, 'journey-walk-action');
+        walk.setAttribute('aria-describedby', note.id);
+        walk.href = walkingLink({from_stop:start,to_stop:boarding});
+        walk.target = '_blank';
+        walk.rel = 'noopener noreferrer';
+      }
       const startJourney=add('button',t('Start My Journey · unavailable','Iniciar mi viaje · no disponible'),details,'favorite-chip');startJourney.type='button';startJourney.disabled=true;add('p',t('Live turn-by-turn journey guidance is not available. Use these scheduled steps and external walking directions.','La guía paso a paso en vivo no está disponible. Usa estas indicaciones programadas y la navegación peatonal externa.'),details,'tiny-note');
       const mapStatus = add('p', t('Map: official GTFS shape points are limited to the ride when source distances allow; otherwise the full trip is shown. Markers show endpoints. Walking paths are not drawn.',
         'Mapa: los puntos GTFS se limitan al tramo si las distancias de origen lo permiten; si no, se muestra el viaje completo. Los marcadores indican los extremos. No se dibujan rutas peatonales.'), results, 'tiny-note');

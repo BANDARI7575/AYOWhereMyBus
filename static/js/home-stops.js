@@ -221,7 +221,31 @@ document.addEventListener('DOMContentLoaded',()=>{
  }
  function renderSelected(){
   const host=$('homeSelectedStop');host.replaceChildren();text('h1',S.stop.name,host).id='homeStopTitle';favorite(host,S.stop);if(S.stop.direction_name)text('p',S.stop.direction_name,host);text('p',distance(S.stop),host);text('p',t('Select Walk to This Stop to check walking time.','Selecciona Caminar hasta esta parada para consultar la duración.'),host,'home-note').id='homeWalkingDuration';
-  button(host,t('Walk to This Stop','Caminar hasta esta parada'),()=>{const links=$('homeWalkLinks');closeWalking();links.replaceChildren();const urls=walkingURLs(S.location,S.stop);if(!urls){text('p',t('Choose your starting location to open walking directions.','Elige tu ubicación de origen para abrir las indicaciones a pie.'),links);button(links,t('Choose location','Elegir ubicación'),()=>show('welcome'));}else{for(const [name,url]of [['Apple Maps',urls.apple],['Google Maps',urls.google]]){const a=text('a',name,links);a.href=url;a.target='_blank';a.rel='noopener noreferrer';}text('p',t('External walking directions use your selected start and this official stop. Distance, time and accessibility must be checked there.','Las indicaciones externas usan el origen elegido y esta parada oficial. Consulta allí la distancia, duración y accesibilidad.'),links);}links.hidden=false;if(urls)addWalkingRoute(links);});
+  button(host,t('Walk to This Stop','Caminar hasta esta parada'),()=>{
+   const links=$('homeWalkLinks');
+   closeWalking();
+   links.replaceChildren();
+   const urls=walkingURLs(S.location,S.stop);
+   if(!urls){
+    text('p',t('Choose your starting location to open walking directions.','Elige tu ubicación de origen para abrir las indicaciones a pie.'),links);
+    button(links,t('Choose location','Elegir ubicación'),()=>show('welcome'));
+   }else{
+    const note=text('p',t(
+     'Opening Apple Maps or Google Maps sends that provider the precise coordinates of your selected start (GPS, address or stop) and this stop. Check distance, time and accessibility there.',
+     'Al abrir Apple Maps o Google Maps, se envían al proveedor elegido las coordenadas exactas del origen (GPS, dirección o parada) y de esta parada. Consulta allí la distancia, la duración y la accesibilidad.'
+    ),links,'home-note');
+    note.id='home-walk-disclosure';
+    for(const [name,url] of [['Apple Maps',urls.apple],['Google Maps',urls.google]]){
+     const link=text('a',name,links);
+     link.setAttribute('aria-describedby',note.id);
+     link.href=url;
+     link.target='_blank';
+     link.rel='noopener noreferrer';
+    }
+   }
+   links.hidden=false;
+   if(urls)addWalkingRoute(links);
+  });
   $('homeWalkLinks').hidden=true;$('homeWalkLinks').replaceChildren();$('homeLegacyTools').open=false;refreshStars();
  }
  $('homeBackStops').onclick=()=>{S.stopVersion++;show(S.location?'nearby':'welcome');};
