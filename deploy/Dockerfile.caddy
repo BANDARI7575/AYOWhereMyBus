@@ -1,0 +1,6 @@
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+# Alpine 3.24 security fixes. Keep the inherited Caddy entry point and settings.
+RUN apk add --no-cache --upgrade \
+      libcrypto3=3.5.9-r1 \
+      libssl3=3.5.9-r1 \
+      zlib=1.4-r0

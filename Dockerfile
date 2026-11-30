@@ -1,4 +1,12 @@
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+# Debian security backports. Pin the versions until the base includes them.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+      libzstd1=1.5.7+dfsg-1+deb13u1 \
+      login.defs=1:4.17.4-2+deb13u1 \
+      passwd=1:4.17.4-2+deb13u1 \
+      zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt requirements.lock ./
 RUN pip install --no-cache-dir -r requirements.lock

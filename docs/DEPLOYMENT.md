@@ -64,9 +64,141 @@ part of restructuring.
 `/app/instance` volume. Its command now points to the nested production launcher.
 `deploy/compose.yaml` retains app, alert sender, Caddy, private networking, state
 volumes, read-only filesystems and secret mounts. Alert commands/healthchecks use
-`scripts/ops/`. Review `docker compose -f deploy/compose.yaml config --quiet` on
+`scripts/ops/`. Build the proxy artifact from `deploy/Dockerfile.caddy` with
+`deploy/` as its build context. Set `CADDY_IMAGE` to the scanned artifact's
+immutable digest reference, and retain the previous reference for rollback.
+The Debian and Alpine security package pins require the exact versions to remain
+available from the signed distribution repositories. A superseded pin should be
+reviewed and updated before rebuilding.
+
+Review `docker compose -f deploy/compose.yaml config --quiet` on
 the approved host with protected settings before any separately approved startup.
 Local checks do not certify Docker/Linux execution.
+
+### Container security review, November 30, 2026
+
+The app remains on Python 3.12.16 and Debian 13. The proxy remains on Caddy
+2.11.9 and Alpine 3.24. Both bases use immutable digests, the selected security
+packages use exact versions, and the application dependency locks are unchanged.
+Production Compose requires an explicit, nonempty `CADDY_IMAGE` and has no
+default. An operator can still select an old image explicitly. Remove stale
+environment values and confirm the resolved image matches the reviewed digest
+before any approved release. Retaining an old digest for recovery does not
+authorize use of the vulnerable image.
+
+#### Scan evidence
+
+[Sanitized scan evidence](container-scan-2026-11-30.tsv) records every
+package–advisory match, including Unknown severity, with installed and fixed
+versions as reported by Trivy. A blank fixed version means the scanner supplied
+none. Columns count occurrences per artifact. The updated ARM64 and AMD64 scans
+had identical normalized findings, so their columns represent **each** architecture.
+The prior images are the actual ARM64 staging baseline.
+
+Trivy 0.76.2 used vulnerability DB schema 2, updated
+`2026-11-30T18:59:40.775340427Z`. The scans used exact Docker archives,
+comprehensive matching, the vulnerability scanner, and OS and library package
+coverage. No findings were suppressed. This detects known advisories for
+recognized distro packages, Python packages and Go binaries. It does not establish
+affected call paths, discover unknown vulnerabilities, audit runtime or host
+configuration, or substitute for secret and application security reviews.
+[Trivy vulnerability scanning](https://trivy.dev/docs/latest/guide/scanner/vulnerability/)
+
+| Artifact | Architecture | Platform manifest SHA-256 | Critical / High / Medium / Low / Unknown |
+| --- | --- | --- | --- |
+| Previous app | ARM64 | `53c1abf102f00a22b02d6c3d37a0e1e57a427d84da655cabda279f54e904fdd9` | 0 / 55 / 111 / 84 / 15 |
+| Updated app | ARM64 | `513a1631636834ba7a4fc2dc16064cc8739b5c3bceec9b243c21c247c09b5fdd` | 0 / 53 / 84 / 82 / 13 |
+| Updated app | AMD64 | `6fdee26af4ef5257d6d37318345c6809b010ca20579810cd471f46a4dec9cf0b` | 0 / 53 / 84 / 82 / 13 |
+| Previous Caddy | ARM64 | `9ee998103a2bc0d4392bbe9738b4069da1562d6920b3cd8088cfd098a8270120` | 0 / 2 / 14 / 4 / 1 |
+| Updated Caddy | ARM64 | `af6746472027a2b351c530dd77305a4ff5084218c1fb63d67b7cc0884476eed4` | 0 / 2 / 7 / 0 / 1 |
+| Updated Caddy | AMD64 | `238218b1dd40eadc52a0ff59d66bc4eda0ff32ccb33013f1aeea4ed932b02137` | 0 / 2 / 7 / 0 / 1 |
+
+To repeat the package check from the repository root, use a compatible local
+Docker builder and a verified Trivy 0.76.2 binary. Use a protected scratch
+directory for raw output. A fresh DB, mutable upstream repository indexes,
+the build context (including documentation), and build metadata can change the
+resulting findings or digests. For exact historical comparison use the same
+artifact and DB. The table identifies the local artifacts scanned before this
+documentation was added. It does not list published registry images.
+
+```sh
+scan_dir="$(mktemp -d)"
+trivy image --download-db-only --cache-dir "$scan_dir/cache"
+for arch in arm64 amd64; do
+  docker buildx build --platform "linux/$arch" --load -t "ayo-scan-app:$arch" .
+  docker buildx build --platform "linux/$arch" --load -t "ayo-scan-caddy:$arch" \
+    -f deploy/Dockerfile.caddy deploy/
+  for image in app caddy; do
+    docker image save -o "$scan_dir/$image-$arch.tar" "ayo-scan-$image:$arch"
+    trivy image --cache-dir "$scan_dir/cache" --skip-db-update \
+      --scanners vuln --pkg-types os,library --detection-priority comprehensive \
+      --format json --output "$scan_dir/$image-$arch.json" \
+      --input "$scan_dir/$image-$arch.tar"
+  done
+done
+```
+
+When recording comparisons, retain only result type, advisory ID, severity,
+package name, installed version, fixed version and the count for each artifact.
+Record the scanner and DB versions and platform manifest digests alongside those
+records. Keep raw reports and image archives out of Git.
+
+#### Remaining High findings and launch checks
+
+The app has 53 High package matches across the following 13 unique Debian CVEs.
+The November 30 Trivy DB listed no fixed Debian 13 package for these matches.
+Use the [Debian Security Tracker](https://security-tracker.debian.org/tracker/)
+to check for current supported backports before release.
+
+| Debian package family | High CVEs | Reachability and potential mitigation |
+| --- | --- | --- |
+| SQLite | `CVE-2026-119373`, `CVE-2026-119374`, `CVE-2026-119379` | Used at runtime for schedule and community data. Reachability of the affected SQLite operations is undetermined. Restrict database file access and keep imported GTFS and restore inputs trusted. Review affected operations against actual SQL and import paths. |
+| OpenSSL | `CVE-2026-107494`, `CVE-2026-124709` | Python uses OpenSSL for outbound TLS. Caddy terminates inbound TLS in a separate image. Reachability of the affected OpenSSL operations is undetermined. Keep certificate verification enabled and review outbound TLS and the affected OpenSSL features. |
+| util-linux | `CVE-2026-76642`, `CVE-2026-78408`, `CVE-2026-78409`, `CVE-2026-78410` | Packages are installed. The app entry point does not invoke login or mount tools. Review indirect callers and retain the non-root user, read-only root filesystem and dropped capabilities. |
+| ncurses | `CVE-2025-69720` | Installed in the base. No terminal interaction is expected while serving requests. Confirm indirect use before considering a smaller base. |
+| systemd / udev libraries | `CVE-2026-16742` | Libraries are installed. Neither systemd nor udev is launched by the app entry point. Verify indirect linkage and keep host devices and privileged mounts out of the app container. |
+| libacl | `CVE-2026-54369` | Installed. No public route invoking the vulnerable library operation has been established. Keep filesystem access restricted to required mounts and validate indirect use. |
+| Perl | `CVE-2026-9538` | `perl-base` is installed. Flask and the worker start through Python. Verify whether runtime subprocesses can reach the affected Perl code before considering package removal. |
+
+Caddy has two remaining High matches in its compiled Go modules. No Alpine OS
+package matches remained.
+
+| Caddy finding | Installed and fixed versions | Reachability and potential mitigation |
+| --- | --- | --- |
+| `CVE-2026-78661` | `golang.org/x/net v0.60.0`. Upstream fix in `v0.62.0`. | The advisory concerns HTML parsing. The reviewed proxy configuration forwards requests and has no explicit HTML parsing handler. Verify the affected symbols and request paths in the exact Caddy build. Prefer a supported Caddy release with the fixed module. [Go advisory](https://pkg.go.dev/vuln/GO-2026-6860) |
+| `CVE-2026-116587` | `github.com/go-jose/go-jose/v3 v3.0.5`. No patched v3 is listed. The maintainer fixed v4 in `v4.1.6`. | The advisory concerns parsing an RSA JSON Web Key. The reviewed proxy configuration does not expose a JWK handler. Check whether any enabled module can parse public-input JWKs. Keep administrative interfaces private and prefer a supported Caddy build that removes the affected dependency or uses the fixed v4 line. [Go JOSE advisory](https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q) |
+
+Before public traffic, review or patch the remaining findings with the
+production ingress and module configuration in view. Rescan the exact immutable
+artifacts for the chosen architecture with an updated DB. Verify startup, the
+worker, database access and persistence, real provider data, and public TLS and
+headers on the actual host. The ARM64 staging run and emulated AMD64 checks
+leave native production behavior, reachability and risk acceptance open.
+
+#### Local regression evidence
+
+- Both ARM64 and AMD64 app and Caddy images built and were scanned. The app and
+  workers retain the `ayo` user (UID 10001), read-only root filesystem and dropped
+  capabilities. The existing Caddy user and container settings were preserved.
+- The full host pytest suite passed 167 tests. Unittest discovery passed 160
+  tests inside each architecture's app image. The frontend unit suite passed 44
+  tests. These runs recorded zero failures or skips.
+- All 26 browser suites passed. Twenty used an isolated fixture container,
+  three used Trip Planner fixtures over staging HTTPS and three used real MCTS
+  data over staging HTTPS. The HTTPS runs were verified with certificate checks
+  enabled in Chrome and WebKit. Community reports, expiry, saved journeys and
+  service-worker upgrade were covered with fixtures. No synthetic reports were
+  submitted to the staging database.
+- The scanned ARM64 staging images passed readiness and worker-health checks.
+  Both SQLite databases passed read-only `quick_check`. The database file and
+  volume identities and the staging CA fingerprint matched across the restart.
+  Live static stops, fresh arrivals and vehicles, and a consented Geoapify
+  walking lookup passed. Address geocoding was disabled on staging and covered
+  by fixtures.
+- Production Compose rendered with explicit placeholder configuration. The
+  unchanged production Caddyfile validated on both architectures, with existing
+  warnings about forwarded-header configuration and formatting. Staging HTTPS
+  returned the expected security headers.
 
 `deploy/ayo-maintenance.service` points to `scripts/ops/maintenance.py`; its user,
 working directory, environment and storage restrictions stay unchanged. Installing

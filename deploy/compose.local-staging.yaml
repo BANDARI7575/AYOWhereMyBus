@@ -124,7 +124,10 @@ services:
     restart: unless-stopped
 
   proxy:
-    image: caddy:2-alpine@sha256:78bd35025c7ba85961dd149ae670315129954e77abe2383ac47c89106b35ade9
+    build:
+      context: .
+      dockerfile: Dockerfile.caddy
+    image: ayo-local-staging-caddy:private-test
     environment:
       AYO_WIFI_HOST: ${AYO_WIFI_HOST:-ayo-staging.invalid}
     ports:
