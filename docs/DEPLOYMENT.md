@@ -473,3 +473,39 @@ does not change restore cutover, off-server delivery or production
 retention. The proposed 30-minute backup cadence and seven-day archive
 retention are pending Step 2D. The approximately 93 MiB schedule follows
 the verified rebuild path using the exact GTFS and release inputs.
+
+
+### Isolated database recovery
+
+Follow the [recovery runbook](RUNBOOK.md#isolated-disaster-recovery) before
+activating any recovered state. The recovery CLI authenticates encrypted
+archives, checks size, schema and relationships, and publishes a private
+recovery database into a newly created directory. It preserves community
+and moderation history for reconciliation, removes restored push and worker
+state, and closes the current UTC-day Geoapify request budgets conservatively.
+Use separate storage under the app UID and keep ingress and provider egress
+disabled for acceptance. Normal backup timers, archive uploads and rotation
+remain separate operational work.
+
+The bundled timetable drill rebuilt 97,632,256 bytes per index. Two independent
+builds matched logically and used 195,264,512 bytes for the two complete
+indexes, excluding the input files and scratch space. The logical SHA-256 was
+`764734ae0f6d1a7fd15220c0481e847f1626d1fca139b95fb25b9341c0ba68e2`.
+The bundled index covered August 23, 2026 through March 6, 2027. Record the
+JSON output from `verify_schedule_recovery.py` with the verified release
+receipt for operational recovery. It reports individual source hashes and
+table counts.
+
+Bundled MCTS GTFS SHA-256 values from the isolated drill:
+
+| File | SHA-256 |
+| --- | --- |
+| `agency.txt` | `40f14341ecbac488ddd11fce09e1d39dd883996c83c188f918cc0a7208f0f8c7` |
+| `calendar_dates.txt` | `335eced607d19561ee2e30427c0e88dc62fc99e5e16275c256278db66c129a31` |
+| `fare_attributes.txt` | `0d18dc4683badcd7a23333699e05cd46892fc24ca26d55683dc38840a321fc65` |
+| `fare_rules.txt` | `eeea1fd966cc06166a84aa054399e3ce485db4e038db9dde72dc29b4c813c43c` |
+| `routes.txt` | `8e9b0dc45d821fa20a19b76bf0a86cf145d6c2a9a996c8096e2403a602e042e2` |
+| `shapes.txt` | `c7366ae637a0867e2cae00c22bc8343e712a1e9bacb4a4061ddccc759b08a147` |
+| `stop_times.txt` | `5c1383e84f1f9d34fc5f6326abe62256affb3a4713d164eb73f340e639a8ddad` |
+| `stops.txt` | `03a452011f63281e146bd2207f52451d9cc86482868a80e4475cd9a4bdc52f59` |
+| `trips.txt` | `7362eb14009b43cffe2c6cba35cb6325b0f37d610722e565859a5f746c4e350a` |

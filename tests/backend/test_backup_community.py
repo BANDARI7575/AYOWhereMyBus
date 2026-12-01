@@ -59,12 +59,13 @@ class CommunityBackupTests(unittest.TestCase):
         with closing(sqlite3.connect(':memory:')) as snapshot:
             snapshot.deserialize(plain)
             self.assertEqual(snapshot.execute('SELECT count(*) FROM reports').fetchone(), (2,))
-        destination = self.directory / 'restored.sqlite'
+        destination = self.directory / 'recovery' / 'restored.sqlite'
         subprocess.run([
             sys.executable, 'scripts/ops/restore_backup.py', '--source', str(self.target),
-            '--destination', str(destination), '--key-file', str(self.keyfile),
+            '--destination', str(destination), '--key-file', str(self.keyfile), '--release', 'test-release',
         ], check=True, capture_output=True)
-        self.assertEqual(destination.read_bytes(), plain)
+        with closing(sqlite3.connect(destination)) as recovered:
+            self.assertEqual(recovered.execute('SELECT count(*) FROM reports').fetchone(), (2,))
 
     def test_transaction_commits_during_chunked_wal_copy(self):
         self.writer.executemany('INSERT INTO reports(text) VALUES (hex(zeroblob(1000)))', [()] * 500)

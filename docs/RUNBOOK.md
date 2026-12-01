@@ -122,7 +122,84 @@ archives can retain expired data until archive expiry. The approved maintenance
 pruner matches its own encrypted filename format, respects configured days and
 preserves the newest two. Step 2B does not schedule or change retention.
 
-Alert on failure and backup age. Use `python scripts/ops/restore_backup.py --help` and restore into a new private isolated destination with the escrowed key. Use `--key-file` for protected file delivery. Legacy archives remain readable, including with the existing `BACKUP_ENCRYPTION_KEY` input. Authentication and SQLite integrity must pass before output is created. Never overwrite active state. Test recovery after a process restart, not just file creation. Document recovery time, acceptable loss window, off-host retention and deletion requests. Legal/provider and hosting policy approval remains human work.
+### Isolated disaster recovery
+
+1. Close ingress and disable external delivery and providers before starting
+   recovery services. Preserve the failed database, its sidecars, and the
+   encrypted archive independently. Verify the release artifact and its
+   receipt. Retrieve the archive and key from separate protected locations.
+2. Run the restore command under the database identity (UID/GID 10001 in
+   Compose) in separate private storage. The destination's containing
+   directory must not already exist. Do not point any active service at it.
+
+   ```bash
+   python scripts/ops/restore_backup.py --source /protected/retrieved.enc \
+     --destination /isolated/new-point/community.sqlite \
+     --key-file /protected/backup.key --release "$AYO_SOURCE_RELEASE_ID"
+   ```
+
+   Version 1 must match the authenticated release ID exactly. Legacy archives
+   have no authenticated release ID. Confirm provenance from independent
+   operator records before adding `--allow-legacy`. Legacy input still passes
+   SQLite integrity, schema and relationship checks. The legacy
+   `BACKUP_ENCRYPTION_KEY` input remains supported. Keep restore output and
+   temporary plaintext on access-restricted encrypted storage. TERM, INT and
+   HUP are recorded without interrupting cleanup. Cancellation before
+   publication removes the attempted output. Cancellation after publication
+   preserves the verified database, removes its temporary hard-link name and
+   returns a signal-specific nonzero status. Wait for cleanup before retrying
+   and use a new isolated path.
+
+   After SIGKILL, host failure, or a filesystem error, quarantine and inspect
+   the private directory. A stalled filesystem call can delay cleanup. An error
+   after publication can leave a complete file whose durability still needs
+   verification. Unlinking a file does not guarantee forensic erasure on an
+   SSD, journal, filesystem snapshot, or copy-on-write storage.
+3. Reconcile any moderation and deletion actions since the recovery point
+   while ingress stays closed. Preserve pending and rejected state. Review
+   maintenance in dry-run mode against the isolated database and apply only
+   the existing approved retention procedure before any authorized cutover.
+   Public report readers use original timestamps and the effective 24-hour
+   cutoff. Physical report purge and 30-day audit retention are separate.
+4. Recovery clears Push watches, deliveries and worker heartbeat together.
+   Riders with active watches may need to subscribe again. Keep Push delivery
+   blocked until validation is complete and exactly one worker has recorded a
+   fresh heartbeat. Recent rate counters remain but may undercount requests
+   since capture. Keep abuse controls conservative when reopening ingress.
+   The restored Geoapify, walking and tile counters are set at least to their
+   caps for the current UTC day. If cutover moves to a later UTC day, verify
+   actual usage or hold those calls until that day's reset. Keep other metered
+   providers disabled until their usage is known or the provider reset passes.
+5. Rebuild the timetable from the exact bundled GTFS files for the selected
+   release. Compare with a verified reference index or an independent
+   rebuild. Review integrity, coverage, input hashes, logical digest, row
+   counts and space consumption.
+
+   ```bash
+   python scripts/ops/verify_schedule_recovery.py \
+     --gtfs data/google_transit --directory /isolated/new-index
+   ```
+
+6. Start the app privately against the recovered community and schedule
+   files. Check health, then require a fresh heartbeat and readiness from
+   exactly one worker. Test nearby stops, scheduled arrivals, routing,
+   moderation and expired report exclusion. Simulate worker and app failure.
+   Preserve the original volume until incident review. Only explicit operator
+   authorization permits changing production mounts or reopening traffic.
+
+The network-disabled Docker drill entry point is `tests/ops/recovery_drill.py`.
+Use the verified AYO image as UID 10001, two new empty private volumes
+mounted at `/original` and `/recovery`, and pass the source release ID.
+Run while the bundled timetable covers the current date and upcoming service
+so the scheduled-arrival and journey assertions have valid samples.
+
+For corrupt or incomplete archives, retry an older verified recovery point
+and document the lost interval before proceeding. For a mismatched schema or
+release, recover against the verified matching artifact. For missing keys, use
+escrow or select another recoverable archive. For insufficient space, use
+separate approved storage before retrying. Time the whole recovery on a clean
+candidate host and demonstrate off-server retrieval before claiming the
+one-hour RPO or 60-minute RTO.
 
 ## 7. Monitoring and capacity
 

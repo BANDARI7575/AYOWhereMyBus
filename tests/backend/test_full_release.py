@@ -137,13 +137,13 @@ class OperationsTests(test_release.ApiTests):
     def test_encrypted_backup_authentication_and_new_path_restore(self):
         import subprocess,sys,sqlite3
         with tempfile.TemporaryDirectory() as folder:
-            target=Path(folder)/'backup.sqlite.enc';restore=Path(folder)/'restore.sqlite';wrong=Path(folder)/'wrong.sqlite'
+            target=Path(folder)/'backup.sqlite.enc';restore=Path(folder)/'recovery'/'restore.sqlite';wrong=Path(folder)/'wrong'/'restore.sqlite'
             env={**os.environ,'AYO_ENV':'development','COMMUNITY_DB':release_api.DB,'BACKUP_ENCRYPTION_KEY':Fernet.generate_key().decode()}
             result=subprocess.run([sys.executable,'scripts/ops/community_storage.py','--backup',str(target),'--encrypt-backup'],env=env,capture_output=True,text=True);self.assertEqual(result.returncode,0,result.stderr)
             self.assertNotEqual(target.read_bytes()[:16],b'SQLite format 3\x00')
-            result=subprocess.run([sys.executable,'scripts/ops/restore_backup.py','--source',str(target),'--destination',str(restore)],env=env,capture_output=True,text=True);self.assertEqual(result.returncode,0,result.stderr)
+            result=subprocess.run([sys.executable,'scripts/ops/restore_backup.py','--release','legacy-fixture','--allow-legacy','--source',str(target),'--destination',str(restore)],env=env,capture_output=True,text=True);self.assertEqual(result.returncode,0,result.stderr)
             c=sqlite3.connect(restore)
             try:self.assertEqual(c.execute('PRAGMA integrity_check').fetchone()[0],'ok')
             finally:c.close()
-            result=subprocess.run([sys.executable,'scripts/ops/restore_backup.py','--source',str(target),'--destination',str(wrong)],env={**env,'BACKUP_ENCRYPTION_KEY':Fernet.generate_key().decode()},capture_output=True,text=True)
+            result=subprocess.run([sys.executable,'scripts/ops/restore_backup.py','--release','legacy-fixture','--allow-legacy','--source',str(target),'--destination',str(wrong)],env={**env,'BACKUP_ENCRYPTION_KEY':Fernet.generate_key().decode()},capture_output=True,text=True)
             self.assertNotEqual(result.returncode,0);self.assertFalse(wrong.exists())
