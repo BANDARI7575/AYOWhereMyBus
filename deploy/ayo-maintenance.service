@@ -1,12 +1,23 @@
 [Unit]
-Description=AYO protected backup and approved retention
+Description=AYO encrypted community backup and verified archive retention
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
 [Service]
 Type=oneshot
 User=ayo
+SupplementaryGroups=docker
 WorkingDirectory=/srv/ayo/current
-EnvironmentFile=/etc/ayo/production.env
-ExecStart=/srv/ayo/venv/bin/python scripts/ops/maintenance.py --backup-dir /srv/ayo/backups --apply-approved-retention
+EnvironmentFile=/etc/ayo/compose.env
+EnvironmentFile=/etc/ayo/backup.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/ayo/venv/bin/python scripts/ops/backup_policy.py run --apply-retention
+TimeoutStartSec=8min
+TimeoutStopSec=30s
+MemoryMax=512M
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/srv/ayo/state /srv/ayo/backups
+ReadWritePaths=/srv/ayo/backups

@@ -1,0 +1,18 @@
+[Unit]
+Description=AYO approved physical rider-data retention
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=ayo
+SupplementaryGroups=docker
+WorkingDirectory=/srv/ayo/current
+EnvironmentFile=/etc/ayo/compose.env
+ExecStart=/usr/bin/docker compose -f deploy/compose.yaml exec -T app python scripts/ops/maintenance.py --physical-only
+TimeoutStartSec=2min
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict

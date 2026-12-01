@@ -36,6 +36,8 @@ if a.backup:
 if a.purge_expired:
     if a.apply and os.getenv('AYO_ENV')=='production' and os.getenv('RETENTION_APPROVED')!='1':p.error('Set RETENTION_APPROVED=1 only after the operator approves the retention policy')
     with db() as c:
+        if a.apply:
+            c.execute('BEGIN IMMEDIATE')
         cutoff=int(time.time())-7*86400
         count=c.execute('SELECT COUNT(*) FROM reports WHERE expires<?',(cutoff,)).fetchone()[0]
         watches=c.execute('SELECT COUNT(*) FROM push_watches WHERE expires<=?',(int(time.time()),)).fetchone()[0]

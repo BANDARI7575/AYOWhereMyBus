@@ -1,8 +1,10 @@
 [Unit]
-Description=AYO daily backup and retention schedule
+Description=AYO encrypted community backup every 30 minutes
+
 [Timer]
-OnCalendar=daily
+OnCalendar=*-*-* *:00,30:00 UTC
 Persistent=true
-RandomizedDelaySec=300
+AccuracySec=1s
+
 [Install]
 WantedBy=timers.target

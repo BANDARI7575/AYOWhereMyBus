@@ -1,8 +1,10 @@
 """Run and supervise the two containers that create one community backup."""
+import fcntl
 import json
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -156,13 +158,43 @@ class BackupJob:
         return clean
 
 
+
+def lock_invocation(directory=None):
+    directory = directory or os.environ.get('AYO_BACKUP_HOST_DIR')
+    if not directory:
+        return None  # Compose independently requires the protected host path.
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory_fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise JobError('Backup directory must be private and owned by the backup operator.')
+        fd = os.open('.backup-invocation.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     mode=0o600, dir_fd=directory_fd)
+    finally:
+        os.close(directory_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise JobError('Invalid private backup invocation lock.')
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise JobError('Another backup invocation is active.') from None
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def main(args):
     job = BackupJob()
     handled = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     for signum in handled:
         signal.signal(signum, job.cancel)
     output = None
+    lock = None
     try:
+        lock = lock_invocation()
         output = job.run(args)
     except JobError as error:
         if job.cancelled is None:
@@ -171,7 +203,11 @@ def main(args):
         if job.cancelled is None:
             print('Could not communicate with Docker for the backup.', file=sys.stderr)
     finally:
-        clean = job.cleanup()
+        try:
+            clean = job.cleanup()
+        finally:
+            if lock is not None:
+                os.close(lock)
 
     if not clean:
         print(f'Docker cleanup could not be confirmed for backup invocation {job.token}.', file=sys.stderr)

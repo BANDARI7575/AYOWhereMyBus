@@ -282,9 +282,9 @@ leave native production behavior, reachability and risk acceptance open.
   warnings about forwarded-header configuration and formatting. Staging HTTPS
   returned the expected security headers.
 
-`deploy/ayo-maintenance.service` points to `scripts/ops/maintenance.py`; its user,
-working directory, environment and storage restrictions stay unchanged. Installing
-or restarting system services requires operator action.
+The Step 1C maintenance units are superseded by the Step 2D units below.
+On a candidate Linux host, review the existing unit and its drop-ins before
+replacement. Installing or restarting system services requires operator action.
 
 ### Step 1G candidate scan
 
@@ -469,9 +469,8 @@ inspection. Verify host swap, crash-dump and operator access controls.
 
 The existing restore command accepts both version 1 and legacy Fernet
 archives. Keep restore output on separate protected storage. Step 2B
-does not change restore cutover, off-server delivery or production
-retention. The proposed 30-minute backup cadence and seven-day archive
-retention are pending Step 2D. The approximately 93 MiB schedule follows
+does not change restore cutover. The Step 2D Linux timer and archive policy
+are described below. The approximately 93 MiB schedule follows
 the verified rebuild path using the exact GTFS and release inputs.
 
 
@@ -509,3 +508,132 @@ Bundled MCTS GTFS SHA-256 values from the isolated drill:
 | `stop_times.txt` | `5c1383e84f1f9d34fc5f6326abe62256affb3a4713d164eb73f340e639a8ddad` |
 | `stops.txt` | `03a452011f63281e146bd2207f52451d9cc86482868a80e4475cd9a4bdc52f59` |
 | `trips.txt` | `7362eb14009b43cffe2c6cba35cb6325b0f37d610722e565859a5f746c4e350a` |
+
+### Scheduled backups and off-server preparation
+
+Use the existing `ayo-maintenance.timer` and `ayo-maintenance.service` on the
+eventual Linux Compose host. The timer runs at minutes 00 and 30 UTC.
+`Persistent=true` schedules one catch-up invocation after a missed calendar
+run when the timer restarts. It cannot recreate historical snapshots. The
+service has an eight-minute timeout. Verify the scheduler on the candidate
+host before enabling it. Replace the previous unit rather than enabling a
+second backup timer. The half-hourly timer does not run physical database retention.
+
+Install the separate `ayo-physical-retention.timer` and
+`ayo-physical-retention.service` for the existing daily purge. The daily timer
+uses `Persistent=true` and a delay of up to five minutes, matching the previous
+cadence. It runs the purge-only command inside the running app container,
+where the existing production `RETENTION_APPROVED=1` setting is required.
+The Compose project and environment references must match those of the app.
+The purge command has a 45-second subprocess deadline and a per-store lock.
+SQLite obtains its writer reservation before any deletions. The systemd
+service has a two-minute start timeout and reports failures separately.
+A backup failure does not disable the separate daily service.
+
+For upgrades, stop the previous `ayo-maintenance.timer`, inspect and remove or
+reconcile obsolete unit overrides, replace its service and timer definitions,
+install the purge-only pair, reload systemd, then enable the two reviewed
+timers on the approved host. Inspect `systemctl list-timers --all` and confirm
+exactly one backup timer and one independent daily physical-retention timer.
+Check that no old combined backup-and-purge scheduling remains. Test actual
+catch-up after reboot on the candidate host before relying on either timer.
+
+Both services read protected `/etc/ayo/compose.env` for the shared Compose
+project configuration. Only the backup service reads `/etc/ayo/backup.env`
+for the settings below. Keep these files and associated credentials
+outside Git and readable only by the relevant operator or service.
+
+| Setting | Purpose |
+| --- | --- |
+| `AYO_RELEASE_ID` | Locally built tool image and selected deployment release |
+| `AYO_BACKUP_HOST_DIR` | Dedicated local directory, mode 0700, owned by the job UID and writable by the container database UID 10001 |
+| `AYO_BACKUP_KEY_FILE`, `AYO_BACKUP_KEY_ID` | Protected active Fernet key and nonsecret ID |
+| `AYO_BACKUP_KEYRING` | Optional private directory containing retired keys as `<key-id>.key` for retained archives, with a maximum of seven retired IDs |
+| `AYO_BACKUP_DELIVER` | Set to `1` only after provider verification and authorization |
+| `AYO_BACKUP_S3_ENDPOINT`, `AYO_BACKUP_S3_BUCKET`, `AYO_BACKUP_S3_REGION` | Private S3-compatible HTTPS destination |
+| `AYO_BACKUP_S3_CREDENTIALS` | Dedicated mode-0600 AWS credentials file with a default profile |
+| `AYO_BACKUP_REMOTE_POLICY` | Operator attestation `private-no-hidden-versions-seven-days-reviewed` after validating the bucket policy |
+
+The host must have Python with the existing locked application dependencies,
+Docker Compose, and a reviewed AWS CLI supporting conditional `put-object`.
+The job user needs Docker socket access. Treat that identity as privileged
+and restrict logins, configuration and file ownership accordingly. Configure
+the filesystem mapping so the host job and non-root container can use the same
+private output directory. Pin the release settings to the live deployment
+and update them when the deployment changes.
+
+The scheduler invokes the same WAL-safe wrapper as pre-release backup. A
+private host invocation lock prevents concurrent wrapper jobs on that backup
+directory. Archive retention takes that invocation lock and the exclusive archive-directory
+lock. Restore takes a shared lock through archive authentication, then uses
+independent memory and output storage. Use a local filesystem supporting
+flock and atomic same-filesystem publication. Use the same canonical backup
+directory for this store.
+
+Off-server delivery uses create-only single PUT with `If-None-Match: *`,
+content-derived keys, verified TLS, byte count and a complete SHA-256 readback.
+A duplicate or lost acknowledgment is accepted only after the readback matches.
+ETags serve solely as conditional HTTP validators. Upload and readback use at
+most three attempts with bounded connection and command timeouts. The upload
+identity needs create and read for verification. Use a separate read-only
+restore identity, and reserve lifecycle management and deletion for an operator.
+Save the private remote receipt separately for host-loss recovery. Treat
+ciphertext keys and receipts as operator metadata.
+
+Do not enable remote delivery until a test bucket proves conditional writes,
+permissions, full readback, restore, and deletion of **all** object versions
+within the seven-day privacy limit. Remote lifecycle is a hard upper bound and
+is separate from the daily thinning applied locally. Configure expiry early
+enough to cover provider cleanup lag. Verify current, hidden, noncurrent and
+delete-marker behavior, and prohibit indefinite version retention, object
+locks, replication or snapshots that would bypass the policy. Review lifecycle
+regularly with the separate operator identity. The attestation enables the
+configured transport and is not an autonomous inspection of the bucket.
+
+Cloudflare R2 documents conditional create-only writes and bucket lifecycle
+controls. Backblaze B2 documents lifecycle management for hidden versions.
+B2 conditional creation and its actual deletion deadline require provider
+acceptance testing before use. No provider was selected or connected for this
+milestone.
+[R2 conditional operations](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)
+· [R2 lifecycle](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)
+· [B2 lifecycle](https://www.backblaze.com/docs/cloud-storage-lifecycle-rules)
+
+#### Capacity model
+
+At 48 scheduled runs per day, budget 1,440 new snapshots per 30-day month.
+The mixed local policy is modeled as 102 snapshots. A remote tier without
+daily thinning can hold up to 336 snapshots at steady state before
+pre-release copies and provider deletion lag. Rounded values below use
+observed Fernet overhead and measured near-limit archives.
+
+| SQLite size | One archive or recovery download | Local, 102 | Remote, 336 | Monthly upload |
+| --- | ---: | ---: | ---: | ---: |
+| 88 KiB | 0.12 MiB | 11.8 MiB | 38.8 MiB | 0.16 GiB |
+| 1 MiB | 1.33 MiB | 136 MiB | 448 MiB | 1.88 GiB |
+| 10 MiB | 13.33 MiB | 1.33 GiB | 4.38 GiB | 18.75 GiB |
+| 24 MiB | 32.00 MiB | 3.19 GiB | 10.50 GiB | 45.00 GiB |
+| 32 MiB | 42.67 MiB | 4.25 GiB | 14.00 GiB | 60.00 GiB |
+
+Full verification downloads roughly the same volume as uploaded. Each retry
+can add another upload and readback. Add one archive of space and upload
+traffic per delivered pre-release copy if enabled later. Budget at least
+256 MiB for ciphertext workspace and interrupted attempts at the upper size,
+plus filesystem overhead, WAL and isolated restore space. Reserve the full
+512 MiB backup and 64 MiB coordinator limits plus up to 512 MiB for the
+scheduled host process, then add simultaneous app, worker, proxy and OS demand.
+At the 32 MiB profile, a complete rotation scan can read about 4.25 GiB
+and revalidate each archive. Measure rotation I/O and candidate-host backup
+duration before sizing. Estimate provider cost from retained
+GB-month, requests and verified readback traffic at the time of selection.
+
+
+Published pricing reviewed on December 1, 2026 lists R2 Standard storage
+at $0.015 per GB-month and B2 storage starting at $6.95 per TB-month. R2
+lists no direct egress charge. B2 advertises included egress up to three
+times average stored data, then charges for additional egress. At the 32 MiB
+profile the roughly 60 GiB monthly verification downloads can exceed that
+B2 ratio. These rates are planning inputs. Confirm account allowances,
+region, request rounding and actual retention before estimating a bill.
+[R2 pricing](https://developers.cloudflare.com/r2/pricing/)
+· [B2 pricing](https://www.backblaze.com/cloud-storage/pricing)

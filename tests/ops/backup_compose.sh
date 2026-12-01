@@ -62,7 +62,7 @@ with closing(sqlite3.connect(":memory:")) as c:
  c.deserialize(data)
  n=c.execute("SELECT count(*) FROM reports WHERE text=?",("Synthetic WAL batch",)).fetchone()[0]
  assert n>0 and n%10==0
-assert {p.name for p in Path("/backups").iterdir()}=={"community.enc"}
+assert {p.name for p in Path("/backups").iterdir()}=={"community.enc",".backup-invocation.lock"}
 print("Verified UID, permissions, mounts, and standalone archive.",n,"committed WAL rows in full batches.")
 '
 
@@ -91,4 +91,27 @@ assert len(stopped) == 3 and len(set(stopped)) == 1
 assert stopped[0] >= count(Path("/backups/community.enc"))
 assert (stopped[0] - 1) % 10 == 0
 print("Three stopped-volume restores recovered", stopped[0], "synthetic rows each.")
+'
+
+# Use the same non-root command as the daily purge, only on this fixture volume.
+docker run --rm --network none -v "$state:/app/instance" --entrypoint python "ayo:$AYO_RELEASE_ID" -c '
+import time
+from backend.release_api import db
+with db() as c:
+ c.execute("INSERT INTO reports(id,text,expires) VALUES(90001,?,?)",("Synthetic old report",int(time.time())-8*86400))
+'
+if docker run --rm --network none -v "$state:/app/instance" --entrypoint python \
+    -e COMMUNITY_DB=/app/instance/community.sqlite -e RETENTION_APPROVED=0 \
+    "ayo:$AYO_RELEASE_ID" scripts/ops/maintenance.py --physical-only; then
+  echo 'Unapproved physical retention succeeded' >&2
+  exit 1
+fi
+docker run --rm --network none -v "$state:/app/instance" --entrypoint python \
+  -e COMMUNITY_DB=/app/instance/community.sqlite -e RETENTION_APPROVED=1 \
+  "ayo:$AYO_RELEASE_ID" scripts/ops/maintenance.py --physical-only
+docker run --rm --network none -v "$state:/app/instance" --entrypoint python "ayo:$AYO_RELEASE_ID" -c '
+from backend.release_api import db
+with db() as c:
+ assert c.execute("SELECT count(*) FROM reports WHERE id=90001").fetchone()[0]==0
+ assert c.execute("SELECT count(*) FROM reports").fetchone()[0]>0
 '

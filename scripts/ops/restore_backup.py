@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,18 @@ STORAGE_RESERVE = 4 * 1024 * 1024
 
 
 def load_archive(source, cipher, release, allow_legacy):
+    fd = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BackupError('Archive storage is busy; retry after backup or retention.') from None
+        return read_archive(source, cipher, release, allow_legacy)
+    finally:
+        os.close(fd)
+
+
+def read_archive(source, cipher, release, allow_legacy):
     with os.fdopen(os.open(source, os.O_RDONLY | os.O_NONBLOCK), 'rb') as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise BackupError('Select a regular encrypted archive file.')

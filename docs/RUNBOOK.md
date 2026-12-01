@@ -108,19 +108,61 @@ state. Its short-lived SQLite coordinator makes the sidecars available without
 opening ingress or starting the app or worker. See the dedicated workflow in
 [Deployment](DEPLOYMENT.md#local-encrypted-community-backups). The legacy
 `community_storage.py --backup` path is available only outside production.
-Production maintenance uses the dedicated command and requires its protected
-key file, nonsecret key ID, community database path and release ID. The supplied
-daily systemd units are templates. Validate their environment, paths and user
-before activation. The proposed 30-minute cadence and seven-day archive policy
-are pending Step 2D.
+The supplied Linux timer uses the dedicated command every 30 minutes.
+Review settings and host prerequisites in
+[Scheduled backups](DEPLOYMENT.md#scheduled-backups-and-off-server-preparation).
 
 The existing retention command, when explicitly approved and enabled, removes
 reports more than seven days past their **stored** expiry, orphaned votes and
 flags, expired watches and delivery state, and audit entries older than 30 days.
 Public visibility ends earlier at the effective 24-hour cutoff. Encrypted
-archives can retain expired data until archive expiry. The approved maintenance
-pruner matches its own encrypted filename format, respects configured days and
-preserves the newest two. Step 2B does not schedule or change retention.
+archives can retain expired data until archive expiry. The independent daily
+`ayo-physical-retention.timer` runs only when the app store is available and
+`RETENTION_APPROVED=1` is explicitly configured. Investigate physical retention
+failures in that service's own journal. After correcting a lock or app outage,
+rerun the purge-only service. Backup status and archive rotation are separate.
+
+- `python scripts/ops/backup_policy.py retain` previews archive rotation.
+  Apply runs only after a new verified recovery point. Keep snapshots aged
+  at most 48 hours. After that, keep the newest verified snapshot per UTC day
+  through the exact seven-day boundary, including pre-release snapshots.
+  The newest verified recovery point is retained regardless of age. Beyond
+  seven days this is a privacy-retention exception. Notify the operator and
+  reconcile the exception against the privacy policy. Record an explicit
+  decision and review deadline within 24 hours in the incident record. When
+  exceptional retention is approved, persist the decision reference with
+  `backup_policy.py ack-retention --digest SHA256 --decision-ref INCIDENT
+  --review-by UTC_ISO_TIMESTAMP`. Use the full digest from the authorized
+  private archive. The status reports overdue duration, whether a newer point
+  exists, and the operator action. Acknowledging the exception does not clear
+  the alert status or delete archives. Review it by the deadline and replace
+  the stale recovery point as soon as a safe backup is available. The status
+  summarizes up to 48 archives and exposes a total count. Use the dry run for
+  the full inventory. Operator journal alerts and JSON are local signals for
+  Step 3. They do not page a recipient yet.
+- Select archives by authenticated UTC capture time. A malformed managed
+  archive, unavailable retired key, future timestamp or backward clock
+  movement blocks rotation. A gap greater than one day places rotation on
+  hold until an operator checks the clock and runs `run --ack-clock`.
+  Unknown files and symlinks are not removed.
+- `python scripts/ops/backup_policy.py status` emits operator JSON. It warns
+  when the newest verified off-server capture reaches 45 minutes and reports
+  a breach at 60 minutes. A local success never advances that clock.
+  Missing or invalid evidence is unknown and returns a nonzero status.
+  Track local capture and completion, remote verification, duration, failures,
+  retention outcome, disk headroom and the 24 MiB database growth warning.
+- Escrow backup keys independently from both host and bucket. Require
+  restricted access and tested retrieval on an isolated replacement host.
+  Rotate by switching the active file and adding its former key to the
+  private keyring under its existing ID. Record which archive IDs and
+  recovery points reference each key. Keep retired keys until every
+  associated retained or emergency archive has expired or been disposed of.
+  Test recovery with the old key before retirement.
+- With the separate restore identity, use `backup_policy.py retrieve
+  --digest DIGEST --bytes SIZE --destination /private/retrieved.enc`.
+  Verify from a trusted receipt, then run the existing authenticated
+  restore command in new isolated storage. Keep provider lifecycle,
+  key escrow and receipt recovery in the replacement-host drill.
 
 ### Isolated disaster recovery
 

@@ -348,3 +348,20 @@ machine. These temporary files are not part of the repository and may disappear.
 The test commands, source regressions, result table and limits above are the
 portable record; historical archives are preserved separately. Live observations
 are dated evidence and should be rerun before a later release.
+
+
+### Step 2D backup automation evidence
+
+The independent Linux backup and approved physical-retention timers,
+authenticated local rotation and S3-compatible transport are
+prepared. An operator must verify the units and missed-run catch-up on the
+selected host, select and validate a private provider, demonstrate complete
+object/version expiry, and verify restore with separately escrowed keys.
+Local TLS fixtures do not establish real-provider behavior. The production
+one-hour RPO and 60-minute RTO remain unverified. All existing public launch
+gates remain open, including disposition of the 15 High container CVEs.
+A backup archive retained past seven days remains a privacy exception even
+after acknowledgment. Verify operator alert routing and review deadlines on
+the selected host. Preserve the only verified recovery point while resolving
+the exception. Verify daily rider-data retention independently of backup
+success and check for obsolete timer definitions during installation.
