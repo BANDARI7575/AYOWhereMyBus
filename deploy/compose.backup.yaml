@@ -1,0 +1,54 @@
+# Opt-in overlay for a one-shot backup. Invoke with compose.yaml.
+services:
+  backup:
+    profiles: [backup]
+    image: ayo:${AYO_RELEASE_ID:?set the reviewed backup tool image release}
+    pull_policy: never
+    user: '10001:10001'
+    entrypoint: [timeout, --kill-after=5s, 95s, python, scripts/ops/backup_community.py]
+    command: [--help]
+    healthcheck:
+      disable: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 32
+    ulimits:
+      core: 0
+    volumes:
+      - state:/app/instance:ro
+      - type: bind
+        source: ${AYO_BACKUP_HOST_DIR:?protected backup output directory}
+        target: /backups
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AYO_BACKUP_KEY_FILE:?protected dedicated key file}
+        target: /run/backup.key
+        read_only: true
+        bind:
+          create_host_path: false
+
+  backup-wal:
+    profiles: [backup]
+    image: ayo:${AYO_RELEASE_ID:?set the reviewed backup tool image release}
+    pull_policy: never
+    user: '10001:10001'
+    entrypoint: [timeout, --kill-after=5s, 145s, python, scripts/ops/hold_community_wal.py]
+    healthcheck:
+      disable: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    memswap_limit: 64m
+    pids_limit: 16
+    ulimits:
+      core: 0
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=10001,gid=10001']
+    volumes:
+      - state:/app/instance

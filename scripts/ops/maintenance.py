@@ -5,7 +5,19 @@ from pathlib import Path
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--backup-dir',type=Path,required=True);p.add_argument('--apply-approved-retention',action='store_true');a=p.parse_args()
 root=Path(__file__).resolve().parents[2]
 name=datetime.now(timezone.utc).strftime('community-%Y%m%dT%H%M%S%fZ.sqlite.enc')
-subprocess.run([sys.executable,str(root/'scripts/ops/community_storage.py'),'--backup',str(a.backup_dir/name),'--encrypt-backup'],check=True)
+if os.getenv('AYO_ENV') == 'production':
+    required = ('COMMUNITY_DB', 'AYO_BACKUP_KEY_FILE', 'AYO_BACKUP_KEY_ID', 'AYO_RELEASE_ID')
+    if any(not os.getenv(setting) for setting in required):
+        p.error('Production backup needs the database path, protected key file, key ID and release ID')
+    subprocess.run([
+        sys.executable, str(root / 'scripts/ops/backup_community.py'),
+        '--source', os.environ['COMMUNITY_DB'], '--destination', str(a.backup_dir / name),
+        '--key-file', os.environ['AYO_BACKUP_KEY_FILE'], '--key-id', os.environ['AYO_BACKUP_KEY_ID'],
+        '--release', os.environ['AYO_RELEASE_ID'],
+    ], check=True)
+else:
+    subprocess.run([sys.executable, str(root / 'scripts/ops/community_storage.py'),
+                    '--backup', str(a.backup_dir / name), '--encrypt-backup'], check=True)
 if a.apply_approved_retention:
  if os.getenv('RETENTION_APPROVED')!='1':raise SystemExit('Backup complete. Retention needs RETENTION_APPROVED=1 from the operator.')
  subprocess.run([sys.executable,str(root/'scripts/ops/community_storage.py'),'--purge-expired','--apply'],check=True)

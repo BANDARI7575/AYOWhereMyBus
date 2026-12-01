@@ -1,6 +1,7 @@
 """Offline SQLite backup and retention maintenance; use a protected backup folder."""
 from contextlib import closing
 import argparse
+import os
 import sqlite3
 import sys
 import time
@@ -14,7 +15,9 @@ p.add_argument('--purge-expired',action='store_true',help='Delete reports expire
 p.add_argument('--apply',action='store_true',help='Apply retention deletion; without this flag retention is a dry run')
 a=p.parse_args()
 if a.backup:
-    import os,tempfile
+    import tempfile
+    if os.getenv('AYO_ENV')=='production':
+        p.error('Use the dedicated encrypted backup command for production.')
     if a.backup.exists(): p.error('Backup target already exists; choose a new filename')
     a.backup.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     if a.encrypt_backup:
@@ -31,7 +34,6 @@ if a.backup:
         a.backup.chmod(0o600)
     print('Encrypted backup written' if a.encrypt_backup else 'Backup written')
 if a.purge_expired:
-    import os
     if a.apply and os.getenv('AYO_ENV')=='production' and os.getenv('RETENTION_APPROVED')!='1':p.error('Set RETENTION_APPROVED=1 only after the operator approves the retention policy')
     with db() as c:
         cutoff=int(time.time())-7*86400

@@ -372,3 +372,104 @@ through Flask's template route. The worker stays at `/sw.js` with scope `/`, and
 both manifest locations, IDs and start URLs remain stable. The shell cache advances
 from v26 to v27 using the existing user-controlled update flow. APIs are not cached
 as live data, and favorites/storage keys are unchanged.
+
+### Local encrypted community backups
+
+The opt-in Compose backup job uses the reviewed AYO application image as a
+tool image. It runs as UID/GID 10001 with a read-only root and state volume,
+no network, no Linux capabilities, no-new-privileges and disabled core dumps.
+Provision a dedicated local output directory owned by UID 10001 with mode
+0700. Provision a separate regular Fernet key file readable by UID 10001 with
+mode 0400 or 0600. Set `AYO_BACKUP_HOST_DIR` and `AYO_BACKUP_KEY_FILE` to
+their protected host paths. The backup job mounts only that key and does
+not inherit the app environment. Keep the existing application startup key
+configuration until its separate deployment review. Choose a nonsecret
+`AYO_BACKUP_KEY_ID`, escrow the key independently, and retain old keys while
+their archives are recoverable. Avoid putting keys in shell command lines,
+archive metadata, logs or Git.
+
+From the checkout root on a host with Python 3 and Docker Compose, set the
+production Compose variables and build the reviewed tool image locally. Run:
+
+```bash
+bash deploy/backup-community.sh \
+  --source /app/instance/community.sqlite \
+  --destination "/backups/community-$(date -u +%Y%m%dT%H%M%SZ).sqlite.enc" \
+  --key-file /run/backup.key --key-id "$AYO_BACKUP_KEY_ID" \
+  --release "$AYO_SOURCE_RELEASE_ID"
+```
+
+For a standalone invocation, verify that the supplied source release ID
+identifies the release serving the database. The pre-release hook checks the
+running app image tag against this ID and aborts if backup verification fails.
+Use one dedicated destination per community store to serialize concurrent
+jobs. The backup opens its source with SQLite `mode=ro` on a read-only
+mount and uses the Online Backup API.
+
+Use the wrapper for active, idle or stopped Compose deployments. SQLite may
+remove WAL and SHM when its last connection closes. The wrapper starts a
+short-lived coordinator as the existing database UID on the same state volume.
+SQLite opens the existing database in `mode=rw` with `query_only` enabled
+and initializes its own sidecars. The coordinator checks the existing WAL
+mode, finalizes its bootstrap query before declaring readiness, and holds
+only the connection across the backup. This leaves checkpoints free to run.
+The coordinator has no key or backup mount, no network and no capabilities.
+Its state mount is writable because SQLite must manage its own sidecars and may
+checkpoint existing commits during recovery or close. It does not run app schema
+initialization or change rider records. Readiness is bounded to 15 seconds
+and the coordinator exits after a bounded hold even if the wrapper disappears.
+
+The wrapper assigns unique names and an invocation label to the coordinator
+and backup containers. On INT, TERM or HUP it stops and removes only its own
+containers. It lets an in-flight Compose create finish within a short deadline
+before cleanup, and checks ownership before acting on a container. Cleanup
+attempts graceful stop for up to three seconds before Docker forces termination.
+It reports cancellation with a nonzero status and preserves any verified
+archive already published. The pre-release script forwards cancellation and
+waits for cleanup before returning. The supervisor releases success output
+only after a successful archive check and confirmed container cleanup.
+
+An uncatchable kill, Docker daemon failure or complete host failure can leave
+containers or incomplete ciphertext temporary files. The container watchdogs
+bound normal process lifetime while Docker is functional. If cleanup cannot
+be confirmed, use the reported invocation label to inspect that pair before
+removing it. Other invocations and existing verified archives should be left
+in place.
+
+The wrapper can create a recovery point from an existing stopped state volume
+without starting the web or worker services. The release script separately
+requires a running app matching the declared prior release for an upgrade.
+On the selected production host, verify permissions on DB, WAL and SHM files
+for a live writer, and check backup duration and writer contention under load.
+
+The maximum source size is **32 MiB**, with a warning from **24 MiB**.
+The container memory cap is **512 MiB** with no additional swap allowance
+where the host enforces cgroups. It covers SQLite pages, serialized bytes,
+the manifest envelope, Fernet processing and independent verification.
+The internal deadline is **90 seconds**, with a Docker command watchdog
+sending termination at **95 seconds** and escalating after **5 seconds**.
+Allow at least **twice the snapshot size plus 4 MiB** of free space
+for each run, in addition to space occupied by retained archives. A failed
+run leaves previous archives intact. A private ciphertext temporary name
+can remain after forced termination. The next job cleans reserved names
+under the directory lock. If directory sync fails after publication, assess
+the already verified but potentially non-durable output before relying on it.
+
+The format starts with `AYO-COMMUNITY-1` and a newline. A Fernet token
+authenticates an encrypted JSON manifest line and standalone SQLite bytes.
+The manifest records format and database type, conservative backup start
+and snapshot completion times in UTC, source release, validated schema
+fingerprint, SQLite version, byte length, plaintext SHA-256 and key ID.
+The command prints the independently verified ciphertext SHA-256 for
+transfer checks. Keep plaintext checksums inside the authenticated envelope.
+Fernet tokens expose their creation time and approximate size. In-memory
+processing avoids plaintext backup files. Plaintext and key bytes can
+still be exposed through host swap, crash dumps or privileged memory
+inspection. Verify host swap, crash-dump and operator access controls.
+
+The existing restore command accepts both version 1 and legacy Fernet
+archives. Keep restore output on separate protected storage. Step 2B
+does not change restore cutover, off-server delivery or production
+retention. The proposed 30-minute backup cadence and seven-day archive
+retention are pending Step 2D. The approximately 93 MiB schedule follows
+the verified rebuild path using the exact GTFS and release inputs.

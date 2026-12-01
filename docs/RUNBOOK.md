@@ -50,7 +50,14 @@ Generate push keys with `python scripts/ops/generate_push_keys.py --directory /p
 
 Before first startup on the approved staging host: `docker compose -f deploy/compose.yaml config --quiet`, build the reviewed image, initialize the persistent volume ownership to UID 10001 using the host's approved storage procedure, and prepare `/app/instance/schedule.sqlite` with matching GTFS. A one-off container `python -c 'from backend.services.transit_engine import Schedule; Schedule().build()'` can build the initial index before app startup; set its environment/volume explicitly. Never create an empty index by starting the public app first. Keep candidate timetable activation and backups operator-controlled.
 
-`bash deploy/release.sh` is a dry run. Only after explicit approval, set a protected in-container persistent `AYO_BACKUP_DIR` and invoke `bash deploy/release.sh --apply` (or `--apply --first-install` for genuinely empty installation). Existing installs take an encrypted online backup first. The script builds/starts and waits for health; it does not establish all public acceptance gates. On health failure keep ingress closed and investigate; do not bypass readiness.
+`bash deploy/release.sh` is a dry run. On an existing install, the approved
+`--apply` path checks the running release ID and requires a verified encrypted
+backup from the one-shot Compose job before replacing services. Set
+`AYO_SOURCE_RELEASE_ID`, `AYO_BACKUP_HOST_DIR`, `AYO_BACKUP_KEY_FILE`, and
+`AYO_BACKUP_KEY_ID` as described in [Deployment](DEPLOYMENT.md#local-encrypted-community-backups).
+Use `--apply --first-install` only after confirming the state volume has no
+existing community database. This mode also refuses existing app containers.
+On health failure keep ingress closed and investigate.
 
 Keep Gunicorn unpublished and limit access to its Docker networks to the services that need it. The current single-hop profile lets Caddy terminate TLS, ignores client-supplied forwarding headers at Caddy, and trusts only Caddy's sanitized client address and scheme in Flask. Verify the actual approved HTTPS host, HSTS, secure cookies, direct-backend rejection and spoofed forwarding resistance. Health/readiness allow local supervisor HTTP. Rider APIs require HTTPS in production. Configure privacy-preserving logs and ingress request size and time limits. Keep raw queries, GPS data, IPs, tokens, cookies and report bodies out of retained access logs. Health checks alone do not restart every unhealthy process.
 
@@ -96,9 +103,26 @@ receive HTTP 400, as do invalid IDs sent to the public vote and flag routes.
 
 ## 6. Backups, retention and recovery
 
-Online encrypted backup: `python scripts/ops/community_storage.py --backup /protected/NEW.sqlite.enc --encrypt-backup`. Refuses overwrites; uses SQLite backup rather than copying active WAL files. Backup encryption has a reviewed 64 MiB local profile; monitor growth and redesign before exceeding it. Copy encrypted files off-host under a separate account policy; keep keys separately escrowed. Schedule `python scripts/ops/maintenance.py --backup-dir /protected/backups --apply-approved-retention` only after approval. It backs up first, then removes reports more than seven days past their **stored** expiry, orphaned votes/flags, old audit/rate/watch state; audit retention is 30 days. A legacy record with a later stored expiry can remain in private storage beyond its public cutoff. Backup pruning only matches the tool's old encrypted filenames, respects configured days and keeps newest two. `--purge-expired` without `--apply` is a dry run. No actual rider records were purged in local QA.
+Use `bash deploy/backup-community.sh` for active, idle or stopped Compose
+state. Its short-lived SQLite coordinator makes the sidecars available without
+opening ingress or starting the app or worker. See the dedicated workflow in
+[Deployment](DEPLOYMENT.md#local-encrypted-community-backups). The legacy
+`community_storage.py --backup` path is available only outside production.
+Production maintenance uses the dedicated command and requires its protected
+key file, nonsecret key ID, community database path and release ID. The supplied
+daily systemd units are templates. Validate their environment, paths and user
+before activation. The proposed 30-minute cadence and seven-day archive policy
+are pending Step 2D.
 
-Use the provided systemd maintenance service/timer as a host-specific template; verify its user, environment file and paths. Alert on failure and backup age. Test `python scripts/ops/restore_backup.py --help`, then restore the encrypted backup to a NEW private destination using the escrowed key. Authentication and SQLite integrity must pass; never overwrite active state. Test recovery after a process restart, not just file creation. Document recovery time, acceptable loss window, off-host retention and deletion requests. Legal/provider and hosting policy approval remains human work.
+The existing retention command, when explicitly approved and enabled, removes
+reports more than seven days past their **stored** expiry, orphaned votes and
+flags, expired watches and delivery state, and audit entries older than 30 days.
+Public visibility ends earlier at the effective 24-hour cutoff. Encrypted
+archives can retain expired data until archive expiry. The approved maintenance
+pruner matches its own encrypted filename format, respects configured days and
+preserves the newest two. Step 2B does not schedule or change retention.
+
+Alert on failure and backup age. Use `python scripts/ops/restore_backup.py --help` and restore into a new private isolated destination with the escrowed key. Use `--key-file` for protected file delivery. Legacy archives remain readable, including with the existing `BACKUP_ENCRYPTION_KEY` input. Authentication and SQLite integrity must pass before output is created. Never overwrite active state. Test recovery after a process restart, not just file creation. Document recovery time, acceptable loss window, off-host retention and deletion requests. Legal/provider and hosting policy approval remains human work.
 
 ## 7. Monitoring and capacity
 
